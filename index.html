@@ -330,6 +330,26 @@
             </section>
         </main>
         
+        <!-- BLE Device Scanner Modal -->
+        <div class="ble-scanner-overlay hidden" id="ble-scanner-overlay">
+            <div class="ble-scanner-modal">
+                <div class="ble-scanner-header">
+                    <h3>🔍 Skanowanie urządzeń BLE</h3>
+                    <button class="ble-scanner-close" id="ble-scanner-close">✕</button>
+                </div>
+                <div class="ble-scanner-status" id="ble-scanner-status">
+                    <div class="ble-spinner"></div>
+                    <span>Szukam urządzeń Bluetooth w pobliżu...</span>
+                </div>
+                <div class="ble-device-list" id="ble-device-list">
+                    <!-- Devices will be added here dynamically -->
+                </div>
+                <div class="ble-scanner-footer">
+                    <button class="btn-scan-again" id="btn-scan-again">🔄 Skanuj ponownie</button>
+                </div>
+            </div>
+        </div>
+
         <!-- Safety Alert overlay for high speed mode -->
         <div class="safety-banner hidden" id="safety-alert">
             <svg class="safety-icon" viewBox="0 0 24 24">

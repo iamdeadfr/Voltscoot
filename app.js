@@ -327,6 +327,15 @@ function toHexStringNoSpaces(byteArray) {
 
 // --- Unified BLE Wrapper (PWA/Web + Native Capacitor App) ---
 const BLE = {
+    _foundDevices: {},
+    _scanListener: null,
+    _disconnectListener: null,
+    _notificationListener: null,
+    _webService: null,
+    _resolvedServiceUuid: null,
+    _resolvedWriteUuid: null,
+    _resolvedNotifyUuid: null,
+    
     isNative() {
         return (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() !== 'web');
     },
@@ -342,10 +351,70 @@ const BLE = {
         }
     },
     
+    // Show scanner modal
+    _showScanner() {
+        const overlay = document.getElementById('ble-scanner-overlay');
+        const list = document.getElementById('ble-device-list');
+        const status = document.getElementById('ble-scanner-status');
+        overlay.classList.remove('hidden');
+        list.innerHTML = '';
+        status.className = 'ble-scanner-status';
+        status.innerHTML = '<div class="ble-spinner"></div><span>Szukam urządzeń Bluetooth w pobliżu...</span>';
+        this._foundDevices = {};
+    },
+    
+    _hideScanner() {
+        document.getElementById('ble-scanner-overlay').classList.add('hidden');
+    },
+    
+    _addDeviceToList(device) {
+        const id = device.deviceId;
+        if (this._foundDevices[id]) return; // already listed
+        this._foundDevices[id] = device;
+        
+        const list = document.getElementById('ble-device-list');
+        const name = device.localName || device.name || 'Nieznane urządzenie';
+        const rssi = device.rssi || -999;
+        
+        let rssiClass = '';
+        let rssiText = '';
+        if (rssi > -60) { rssiClass = ''; rssiText = `${rssi} dBm`; }
+        else if (rssi > -80) { rssiClass = 'weak'; rssiText = `${rssi} dBm`; }
+        else if (rssi > -900) { rssiClass = 'very-weak'; rssiText = `${rssi} dBm`; }
+        else { rssiClass = 'very-weak'; rssiText = '?'; }
+        
+        const item = document.createElement('div');
+        item.className = 'ble-device-item';
+        item.dataset.deviceId = id;
+        item.innerHTML = `
+            <div class="ble-device-icon">📡</div>
+            <div class="ble-device-info">
+                <div class="ble-device-name">${name}</div>
+                <div class="ble-device-id">${id}</div>
+            </div>
+            <div class="ble-device-rssi ${rssiClass}">${rssiText}</div>
+        `;
+        list.appendChild(item);
+        
+        logToTerminal(`[SCAN] Znaleziono: ${name} (${id}) RSSI: ${rssi}`, 'info');
+    },
+    
+    _updateScanStatus(count) {
+        const status = document.getElementById('ble-scanner-status');
+        if (count > 0) {
+            status.className = 'ble-scanner-status done';
+            status.innerHTML = `<span>✅ Znaleziono ${count} urządzeń. Dotknij aby połączyć.</span>`;
+        } else {
+            status.className = 'ble-scanner-status empty';
+            status.innerHTML = `<span>⚠️ Nie znaleziono urządzeń. Upewnij się, że hulajnoga jest włączona.</span>`;
+        }
+    },
+    
     async requestDevice(serviceUuid) {
         if (this.isNative()) {
             await this.initialize();
             
+            // Request permissions
             if (window.Capacitor.Plugins.BluetoothLe.requestPermissions) {
                 try {
                     await window.Capacitor.Plugins.BluetoothLe.requestPermissions();
@@ -355,20 +424,147 @@ const BLE = {
                 }
             }
             
-            logToTerminal('[BLE] Oczekiwanie na wybór urządzenia Bluetooth...', 'info');
-            const device = await window.Capacitor.Plugins.BluetoothLe.requestDevice({
-                services: [serviceUuid]
+            // Show scanner modal and start scanning
+            this._showScanner();
+            logToTerminal('[BLE] Rozpoczęto skanowanie BLE (wszystkie urządzenia)...', 'info');
+            
+            // Set up scan listener
+            if (this._scanListener) {
+                await this._scanListener.remove();
+            }
+            this._scanListener = await window.Capacitor.Plugins.BluetoothLe.addListener('onScanResult', (result) => {
+                this._addDeviceToList(result.device || result);
             });
-            logToTerminal(`[BLE] Wybrano natywne urządzenie: ${device.name || 'Hulajnoga'} (${device.deviceId})`, 'info');
-            return {
-                id: device.deviceId,
-                name: device.name || 'Hulajnoga',
-                isNative: true
-            };
+            
+            // Start scanning for ALL devices (no service filter)
+            try {
+                await window.Capacitor.Plugins.BluetoothLe.requestLEScan({
+                    allowDuplicates: false
+                });
+            } catch (scanErr) {
+                logToTerminal(`[BLE] Błąd skanowania: ${scanErr.message}`, 'err');
+            }
+            
+            // Auto-stop scan after 8 seconds
+            const scanTimeout = setTimeout(async () => {
+                try {
+                    await window.Capacitor.Plugins.BluetoothLe.stopLEScan();
+                } catch (e) {}
+                if (this._scanListener) {
+                    await this._scanListener.remove();
+                    this._scanListener = null;
+                }
+                const count = Object.keys(this._foundDevices).length;
+                this._updateScanStatus(count);
+                logToTerminal(`[BLE] Skanowanie zakończone. Znaleziono ${count} urządzeń.`, 'info');
+            }, 8000);
+            
+            // Wait for user to pick a device
+            return new Promise((resolve, reject) => {
+                const list = document.getElementById('ble-device-list');
+                const closeBtn = document.getElementById('ble-scanner-close');
+                const scanAgainBtn = document.getElementById('btn-scan-again');
+                
+                const cleanup = () => {
+                    list.removeEventListener('click', onDeviceClick);
+                    closeBtn.removeEventListener('click', onClose);
+                    scanAgainBtn.removeEventListener('click', onScanAgain);
+                    clearTimeout(scanTimeout);
+                };
+                
+                const onDeviceClick = async (e) => {
+                    const item = e.target.closest('.ble-device-item');
+                    if (!item) return;
+                    const deviceId = item.dataset.deviceId;
+                    const device = this._foundDevices[deviceId];
+                    if (!device) return;
+                    
+                    cleanup();
+                    try {
+                        await window.Capacitor.Plugins.BluetoothLe.stopLEScan();
+                    } catch (e) {}
+                    if (this._scanListener) {
+                        await this._scanListener.remove();
+                        this._scanListener = null;
+                    }
+                    this._hideScanner();
+                    
+                    const name = device.localName || device.name || 'Hulajnoga';
+                    logToTerminal(`[BLE] Wybrano urządzenie: ${name} (${deviceId})`, 'info');
+                    resolve({
+                        id: deviceId,
+                        name: name,
+                        isNative: true
+                    });
+                };
+                
+                const onClose = async () => {
+                    cleanup();
+                    try {
+                        await window.Capacitor.Plugins.BluetoothLe.stopLEScan();
+                    } catch (e) {}
+                    if (this._scanListener) {
+                        await this._scanListener.remove();
+                        this._scanListener = null;
+                    }
+                    this._hideScanner();
+                    reject(new Error('Anulowano skanowanie'));
+                };
+                
+                const onScanAgain = async () => {
+                    clearTimeout(scanTimeout);
+                    try {
+                        await window.Capacitor.Plugins.BluetoothLe.stopLEScan();
+                    } catch (e) {}
+                    if (this._scanListener) {
+                        await this._scanListener.remove();
+                        this._scanListener = null;
+                    }
+                    // Restart scan
+                    this._showScanner();
+                    logToTerminal('[BLE] Ponowne skanowanie...', 'info');
+                    
+                    this._scanListener = await window.Capacitor.Plugins.BluetoothLe.addListener('onScanResult', (result) => {
+                        this._addDeviceToList(result.device || result);
+                    });
+                    
+                    try {
+                        await window.Capacitor.Plugins.BluetoothLe.requestLEScan({
+                            allowDuplicates: false
+                        });
+                    } catch (e) {}
+                    
+                    setTimeout(async () => {
+                        try {
+                            await window.Capacitor.Plugins.BluetoothLe.stopLEScan();
+                        } catch (e) {}
+                        if (this._scanListener) {
+                            await this._scanListener.remove();
+                            this._scanListener = null;
+                        }
+                        const count = Object.keys(this._foundDevices).length;
+                        this._updateScanStatus(count);
+                    }, 8000);
+                    
+                    // Re-attach click listeners
+                    list.addEventListener('click', onDeviceClick);
+                };
+                
+                list.addEventListener('click', onDeviceClick);
+                closeBtn.addEventListener('click', onClose);
+                scanAgainBtn.addEventListener('click', onScanAgain);
+            });
+            
         } else {
+            // Web Bluetooth — use native browser picker (shows all devices)
             const options = {
                 acceptAllDevices: true,
-                optionalServices: [serviceUuid]
+                optionalServices: [
+                    serviceUuid,
+                    '0000ffe0-0000-1000-8000-00805f9b34fb',
+                    '0000fff0-0000-1000-8000-00805f9b34fb',
+                    '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
+                ]
             };
             logToTerminal(`[BLE] Oczekiwanie na wybór urządzenia (Web Bluetooth API)...`, 'info');
             const device = await navigator.bluetooth.requestDevice(options);
@@ -389,11 +585,104 @@ const BLE = {
             
             await window.Capacitor.Plugins.BluetoothLe.connect({ deviceId: device.id });
             logToTerminal('[BLE] Natywne połączenie nawiązane.', 'info');
+            
+            // Auto-discover services
+            logToTerminal('[BLE] Odkrywanie usług i charakterystyk...', 'info');
+            const result = await window.Capacitor.Plugins.BluetoothLe.getServices({ deviceId: device.id });
+            const services = result.services || [];
+            
+            logToTerminal(`[BLE] Znaleziono ${services.length} usług na urządzeniu.`, 'info');
+            
+            // Try to find the right service/characteristic
+            const knownServiceUuids = [
+                '0000ffe0-0000-1000-8000-00805f9b34fb', // HM-10, JDY, generic Chinese BLE
+                '0000fff0-0000-1000-8000-00805f9b34fb', // alternate generic
+                '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART
+                serviceUuid                              // configured protocol UUID
+            ];
+            
+            let foundService = null;
+            let foundWriteChar = null;
+            let foundNotifyChar = null;
+            
+            for (const svc of services) {
+                const svcUuid = (svc.uuid || '').toLowerCase();
+                logToTerminal(`[BLE]   Usługa: ${svcUuid}`, 'info');
+                
+                for (const ch of (svc.characteristics || [])) {
+                    const chUuid = (ch.uuid || '').toLowerCase();
+                    const props = ch.properties || {};
+                    logToTerminal(`[BLE]     Char: ${chUuid} [${Object.keys(props).filter(k => props[k]).join(', ')}]`, 'info');
+                }
+                
+                if (knownServiceUuids.some(u => svcUuid.includes(u.substring(4, 8).toLowerCase()))) {
+                    foundService = svc;
+                    for (const ch of (svc.characteristics || [])) {
+                        const props = ch.properties || {};
+                        if (props.write || props.writeWithoutResponse) foundWriteChar = ch;
+                        if (props.notify || props.indicate) foundNotifyChar = ch;
+                    }
+                    if (foundWriteChar && foundNotifyChar) break;
+                }
+            }
+            
+            // Fallback: if no known service found, use the first service that has writable+notifiable chars
+            if (!foundService || !foundWriteChar) {
+                for (const svc of services) {
+                    for (const ch of (svc.characteristics || [])) {
+                        const props = ch.properties || {};
+                        if ((props.write || props.writeWithoutResponse) && !foundWriteChar) {
+                            foundService = svc;
+                            foundWriteChar = ch;
+                        }
+                        if ((props.notify || props.indicate) && !foundNotifyChar) {
+                            foundNotifyChar = ch;
+                        }
+                    }
+                    if (foundWriteChar) break;
+                }
+            }
+            
+            if (foundService) {
+                this._resolvedServiceUuid = foundService.uuid;
+                this._resolvedWriteUuid = foundWriteChar ? foundWriteChar.uuid : null;
+                this._resolvedNotifyUuid = foundNotifyChar ? foundNotifyChar.uuid : null;
+                logToTerminal(`[BLE] ✅ Usługa: ${foundService.uuid}`, 'rx');
+                if (foundWriteChar) logToTerminal(`[BLE] ✅ Write Char: ${foundWriteChar.uuid}`, 'rx');
+                if (foundNotifyChar) logToTerminal(`[BLE] ✅ Notify Char: ${foundNotifyChar.uuid}`, 'rx');
+            } else {
+                logToTerminal('[BLE] ⚠️ Nie znaleziono kompatybilnych usług BLE na urządzeniu.', 'warn');
+            }
+            
             return {};
         } else {
             device.addEventListener('gattserverdisconnected', onDisconnect);
             const server = await device.gatt.connect();
-            const service = await server.getPrimaryService(serviceUuid);
+            
+            // Try to find the right service
+            let service = null;
+            const tryUuids = [
+                serviceUuid,
+                '0000ffe0-0000-1000-8000-00805f9b34fb',
+                '0000fff0-0000-1000-8000-00805f9b34fb',
+                '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
+            ];
+            
+            for (const uuid of tryUuids) {
+                try {
+                    service = await server.getPrimaryService(uuid);
+                    logToTerminal(`[BLE] Znaleziono usługę: ${uuid}`, 'rx');
+                    this._resolvedServiceUuid = uuid;
+                    break;
+                } catch (e) {
+                    // try next
+                }
+            }
+            
+            if (!service) {
+                throw new Error('Nie znaleziono kompatybilnej usługi BLE');
+            }
+            
             this._webService = service;
             logToTerminal('[BLE] Połączenie GATT Web nawiązane.', 'info');
             return { server, service };
@@ -412,11 +701,18 @@ const BLE = {
                 device.gatt.disconnect();
             }
         }
+        this._resolvedServiceUuid = null;
+        this._resolvedWriteUuid = null;
+        this._resolvedNotifyUuid = null;
     },
     
     async startNotifications(device, serviceUuid, characteristicUuid, callback) {
+        // Use auto-discovered UUIDs if available
+        const svcUuid = this._resolvedServiceUuid || serviceUuid;
+        const charUuid = this._resolvedNotifyUuid || characteristicUuid;
+        
         if (device.isNative) {
-            const key = `notification|${device.id}|${serviceUuid}|${characteristicUuid}`;
+            const key = `notification|${device.id}|${svcUuid}|${charUuid}`;
             if (this._notificationListener) {
                 await this._notificationListener.remove();
             }
@@ -426,31 +722,37 @@ const BLE = {
             });
             await window.Capacitor.Plugins.BluetoothLe.startNotifications({
                 deviceId: device.id,
-                service: serviceUuid,
-                characteristic: characteristicUuid
+                service: svcUuid,
+                characteristic: charUuid
             });
+            logToTerminal(`[BLE] Nasłuchiwanie notyfikacji na ${charUuid}`, 'info');
         } else {
-            const characteristic = await this._webService.getCharacteristic(characteristicUuid);
+            const characteristic = await this._webService.getCharacteristic(charUuid);
             await characteristic.startNotifications();
             characteristic.addEventListener('characteristicvaluechanged', (event) => {
                 const value = event.target.value;
                 callback(new Uint8Array(value.buffer));
             });
+            logToTerminal(`[BLE] Nasłuchiwanie notyfikacji Web na ${charUuid}`, 'info');
             return characteristic;
         }
     },
     
     async write(device, serviceUuid, characteristicUuid, byteArray) {
+        // Use auto-discovered UUIDs if available
+        const svcUuid = this._resolvedServiceUuid || serviceUuid;
+        const charUuid = this._resolvedWriteUuid || characteristicUuid;
+        
         if (device.isNative) {
             const hexString = toHexStringNoSpaces(byteArray);
             await window.Capacitor.Plugins.BluetoothLe.write({
                 deviceId: device.id,
-                service: serviceUuid,
-                characteristic: characteristicUuid,
+                service: svcUuid,
+                characteristic: charUuid,
                 value: hexString
             });
         } else {
-            const characteristic = await this._webService.getCharacteristic(characteristicUuid);
+            const characteristic = await this._webService.getCharacteristic(charUuid);
             await characteristic.writeValue(byteArray);
         }
     }
@@ -480,13 +782,16 @@ async function handleConnect() {
         
         await BLE.connect(state.device, protocol.serviceUuid, onDeviceDisconnected);
         
-        logToTerminal('[BLE] Pobieranie usługi i charakterystyk...', 'info');
-        
-        const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : (protocol.characteristicUuid || protocol.writeUuid);
-        const notifyUuid = (brand === 'ninebot') ? protocol.notifyUuid : (protocol.characteristicUuid || protocol.writeUuid);
-        
-        // Listen to notifications
-        await BLE.startNotifications(state.device, protocol.serviceUuid, notifyUuid, handleNotificationsData);
+        // Start notifications if we have a notify characteristic
+        const notifyUuid = BLE._resolvedNotifyUuid || ((brand === 'ninebot') ? protocol.notifyUuid : (protocol.characteristicUuid || protocol.writeUuid));
+        if (notifyUuid) {
+            try {
+                await BLE.startNotifications(state.device, protocol.serviceUuid, notifyUuid, handleNotificationsData);
+                logToTerminal('[BLE] Notyfikacje BLE aktywne.', 'rx');
+            } catch (notifErr) {
+                logToTerminal(`[BLE] Ostrzeżenie: Nie udało się włączyć notyfikacji: ${notifErr.message}`, 'warn');
+            }
+        }
         
         state.connected = true;
         logToTerminal('[BLE] Połączenie z hulajnogą zostało pomyślnie zestawione!', 'rx');
