@@ -9,6 +9,8 @@ dist/
 build/
 bin/
 obj/
+*.apk
+*.ipa
 
 # Capacitor native build files (will be populated during build step)
 android/app/build/
