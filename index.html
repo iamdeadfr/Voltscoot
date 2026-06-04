@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0a0b10">
+    <title>VoltScoot Pro - Universal Scooter Tuner</title>
+    <!-- PWA Settings -->
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js')
+                    .then(reg => console.log('[PWA] Service Worker zarejestrowany', reg))
+                    .catch(err => console.error('[PWA] Błąd rejestracji Service Workera', err));
+            });
+        }
+    </script>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Orbitron:wght@500;700;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- App Shell Container -->
+    <div class="app-container">
+        <!-- Status Bar Space for iOS -->
+        <div class="status-bar-spacer"></div>
+
+        <!-- App Header -->
+        <header class="app-header">
+            <div class="brand-logo">
+                <span class="logo-accent">VOLT</span>SCOOT <span class="logo-badge">PRO</span>
+            </div>
+            <div class="header-status">
+                <!-- Battery Indicator -->
+                <div class="battery-status" id="header-battery">
+                    <svg class="icon" viewBox="0 0 24 24">
+                        <path fill="currentColor" d="M16 20H8V6h8m.67-2H15V2H9v2H7.33C6.6 4 6 4.6 6 5.33v15.34C6 21.4 6.6 22 7.33 22h9.34c.73 0 1.33-.6 1.33-1.33V5.33C18 4.6 17.4 4 16.67 4Z" />
+                    </svg>
+                    <span id="header-battery-percent">--%</span>
+                </div>
+                <!-- Connection State -->
+                <div class="connection-status disconnected" id="connection-indicator">
+                    <span class="status-dot"></span>
+                    <span id="connection-text">Rozłączono</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content (Scrollable Area) -->
+        <main class="app-main">
+            <!-- Connection & Device Selection Box -->
+            <section class="card connection-card">
+                <div class="card-header">
+                    <h3>Połączenie Bluetooth</h3>
+                    <div class="demo-switch-container">
+                        <span class="demo-label">Demo</span>
+                        <label class="switch">
+                            <input type="checkbox" id="demo-mode-toggle" checked>
+                            <span class="slider round"></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="device-selector-wrapper">
+                    <label for="scooter-brand">Wybierz markę hulajnogi:</label>
+                    <select id="scooter-brand" class="custom-select">
+                        <option value="xiaomi">Xiaomi (M365, Pro, Essential, 1S, 3)</option>
+                        <option value="ninebot">Segway Ninebot (Max G30, E-Series, F-Series)</option>
+                        <option value="kukirin">Kukirin (G2, G3, G4, M4, etc.)</option>
+                        <option value="ausom">Ausom (Gallop, Leopard, etc.)</option>
+                        <option value="generic">Inna / Standardowy UART BLE</option>
+                    </select>
+                </div>
+                <div class="connection-actions">
+                    <button class="btn btn-primary" id="btn-connect">
+                        <svg class="btn-icon" viewBox="0 0 24 24">
+                            <path fill="currentColor" d="M14.83 8.51L12 5.68V11.5l2.83-2.99M12 18.32l2.83-2.83L12 12.5v5.82M7 17h2v-2H7v2m0-4h2v-2H7v2m0-4h2V7H7v2m12-2h-2v2h2V7m0 4h-2v2h2v-2m0 4h-2v2h2v-2M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m1.11 17.5V15.9l2.76 2.76.71-.71-3.22-3.22L17 12l-3.64-3.64 3.22-3.22-.71-.71L13.11 5.2V1.5h-1.5v6.2L8.85 5 8.14 5.71l3.47 3.47v4.64L8.14 17.3l.71.71 3.76-3.76v4.25h1.5Z"/>
+                        </svg>
+                        Połącz z hulajnogą
+                    </button>
+                    <button class="btn btn-secondary" id="btn-disconnect" disabled>Rozłącz</button>
+                </div>
+            </section>
+
+            <!-- Dashboard Speedometer Grid -->
+            <section class="dashboard-grid">
+                <!-- Speedometer -->
+                <div class="card speedometer-card">
+                    <div class="gauge-container">
+                        <svg class="gauge" viewBox="0 0 200 200">
+                            <!-- Background Track -->
+                            <path class="gauge-track" d="M 30,165 A 80,80 0 1,1 170,165" fill="none" stroke-width="8"></path>
+                            <!-- Glowing Speed Fill -->
+                            <path class="gauge-fill" id="speed-gauge-fill" d="M 30,165 A 80,80 0 1,1 170,165" fill="none" stroke-width="12" stroke-dasharray="380" stroke-dashoffset="380"></path>
+                            <!-- Tick Marks (Static Visual) -->
+                            <path class="gauge-ticks" d="M 32,160 L 40,154 M 40,140 L 48,137 M 55,100 L 65,100 M 80,60 L 86,67 M 100,50 L 100,60 M 120,60 L 114,67 M 145,100 L 135,100 M 160,140 L 152,137 M 168,160 L 160,154" fill="none" stroke-width="2"></path>
+                        </svg>
+                        <div class="gauge-overlay">
+                            <span class="speed-value" id="dashboard-speed">0</span>
+                            <span class="speed-unit">km/h</span>
+                            <div class="current-mode-badge" id="dashboard-mode-badge">ECO</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Stats Blocks -->
+                <div class="stats-container">
+                    <div class="card stat-card">
+                        <div class="stat-icon battery-glow">
+                            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M16.67 4H15V2H9v2H7.33C6.6 4 6 4.6 6 5.33v15.34C6 21.4 6.6 22 7.33 22h9.34c.73 0 1.33-.6 1.33-1.33V5.33C18 4.6 17.4 4 16.67 4z"/></svg>
+                        </div>
+                        <div class="stat-info">
+                            <span class="stat-label">Bateria</span>
+                            <span class="stat-value" id="stat-battery">-- %</span>
+                        </div>
+                    </div>
+                    <div class="card stat-card">
+                        <div class="stat-icon temp-glow">
+                            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M15 13V5c0-1.66-1.34-3-3-3S9 3.34 9 5v8c-1.21.91-2 2.37-2 4 0 2.76 2.24 5 5 5s5-2.24 5-5c0-1.63-.79-3.09-2-4zm-4-8c0-.55.45-1 1-1s1 .45 1 1h-2z"/></svg>
+                        </div>
+                        <div class="stat-info">
+                            <span class="stat-label">Temperatura</span>
+                            <span class="stat-value" id="stat-temp">-- °C</span>
+                        </div>
+                    </div>
+                    <div class="card stat-card">
+                        <div class="stat-icon range-glow">
+                            <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19 12h-2v3h-3v2h5v-5M7 12H5v3h3v-2H7v-1M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></svg>
+                        </div>
+                        <div class="stat-info">
+                            <span class="stat-label">Zasięg est.</span>
+                            <span class="stat-value" id="stat-range">-- km</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Mode Selector Section -->
+            <section class="card modes-card">
+                <h3>Tryb jazdy</h3>
+                <div class="mode-buttons-group">
+                    <button class="mode-btn btn-eco active" id="mode-eco" data-mode="eco">
+                        <span class="mode-title">ECO</span>
+                        <span class="mode-limit" id="eco-mode-desc">Max 15 km/h</span>
+                    </button>
+                    <button class="mode-btn btn-sport" id="mode-sport" data-mode="sport">
+                        <span class="mode-title">SPORT</span>
+                        <span class="mode-limit" id="sport-mode-desc">Max 20 km/h</span>
+                    </button>
+                    <button class="mode-btn btn-race" id="mode-race" data-mode="race">
+                        <span class="mode-title">RACE</span>
+                        <span class="mode-limit" id="race-mode-desc">Max 25 km/h</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Quick Access Device Controls -->
+            <section class="card quick-actions-card">
+                <h3>Szybkie akcje</h3>
+                <div class="quick-actions-grid">
+                    <!-- Light Toggle -->
+                    <button class="action-btn" id="btn-toggle-lights">
+                        <div class="action-icon">
+                            <svg viewBox="0 0 24 24">
+                                <path fill="currentColor" d="M12 2A10 10 0 0 0 2 12a10 10 0 0 0 10 10a10 10 0 0 0 10-10A10 10 0 0 0 12 2m0 2a8 8 0 0 1 8 8a8 8 0 0 1-8 8V4m-1 2.05v2.03C8.42 8.53 7 10.1 7 12s1.42 3.47 4 3.92v2.03c-3.64-.47-6.5-3.55-6.5-7.45s2.86-6.98 6.5-7.45Z"/>
+                            </svg>
+                        </div>
+                        <span class="action-label">Reflektor</span>
+                        <span class="action-status" id="lights-status">WYŁ</span>
+                    </button>
+
+                    <!-- Lock / Unlock Toggle -->
+                    <button class="action-btn" id="btn-toggle-lock">
+                        <div class="action-icon lock-icon-container">
+                            <svg viewBox="0 0 24 24" id="lock-icon">
+                                <path fill="currentColor" d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6zm9 14H6V10h12v10zm-6-3c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2z"/>
+                            </svg>
+                        </div>
+                        <span class="action-label">Blokada</span>
+                        <span class="action-status" id="lock-status">ODBLOKOWANA</span>
+                    </button>
+
+                    <!-- Speed limit status -->
+                    <button class="action-btn" id="btn-quick-unlock">
+                        <div class="action-icon speed-unlock-icon">
+                            <svg viewBox="0 0 24 24">
+                                <path fill="currentColor" d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1 5h2v6h-2V7zm0 8h2v2h-2v-2z"/>
+                            </svg>
+                        </div>
+                        <span class="action-label">Zdjęcie limitu</span>
+                        <span class="action-status alert-text" id="speed-limit-status">ZABLOKOWANO 20km/h</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Advanced Tuning & Speed Limit Removal Panel -->
+            <section class="card tuning-card">
+                <div class="card-header">
+                    <h3>Panel Tuningowy (Xiaomi & Ninebot)</h3>
+                    <span class="badge warning-badge">Dla zaawansowanych</span>
+                </div>
+                <p class="tuning-description">Poniższe opcje pozwalają na zmianę regionu sterownika lub wysłanie dedykowanych pakietów odblokowujących prędkość maksymalną hulajnogi powyżej standardowych 20 km/h.</p>
+                
+                <div class="tuning-options">
+                    <div class="tuning-row">
+                        <label for="tuning-limit-select">Wybierz nowy limit prędkości:</label>
+                        <select id="tuning-limit-select" class="custom-select">
+                            <option value="20">20 km/h (Standard UE)</option>
+                            <option value="25">25 km/h (Standard Globalny)</option>
+                            <option value="30">30 km/h (Standard US)</option>
+                            <option value="35">35 km/h (Tryb Custom/Odblokowany)</option>
+                            <option value="unlimited">Bez limitu (Maks. możliwości silnika)</option>
+                        </select>
+                    </div>
+
+                    <div class="tuning-row">
+                        <label for="tuning-serial-select">Zmień region przez zmianę Serial Number:</label>
+                        <select id="tuning-serial-select" class="custom-select">
+                            <option value="keep">Zachowaj obecny</option>
+                            <option value="us">Stany Zjednoczone (US - 30 km/h)</option>
+                            <option value="global">Globalny (DE/Global - 25-32 km/h)</option>
+                            <option value="custom">Niestandardowy (Wpisz własny serial)</option>
+                        </select>
+                    </div>
+
+                    <div id="custom-serial-input-wrapper" class="tuning-row hidden">
+                        <label for="custom-serial-input">Wpisz Serial Number:</label>
+                        <input type="text" id="custom-serial-input" class="custom-input" placeholder="np. N4GSD1111C1234" maxlength="14">
+                    </div>
+
+                    <button class="btn btn-danger btn-full-width" id="btn-apply-tuning">
+                        <svg class="btn-icon" viewBox="0 0 24 24">
+                            <path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+                        </svg>
+                        Zapisz i Odblokuj Prędkość
+                    </button>
+                    
+                    <div class="tuning-status-log" id="tuning-status-message">Ready to flash parameters.</div>
+                </div>
+            </section>
+
+            <!-- Simulator Control Panel (Only visible in Demo Mode) -->
+            <section class="card simulator-card" id="simulator-controls-panel">
+                <div class="card-header">
+                    <h3>Panel Sterowania Symulatorem</h3>
+                    <span class="badge info-badge">Aktywny</span>
+                </div>
+                <div class="simulator-controls">
+                    <!-- Throttle (Speed slider) -->
+                    <div class="sim-row">
+                        <div class="sim-label-container">
+                            <span>Manetka Gazu (Prędkość)</span>
+                            <span class="sim-val" id="sim-speed-val">0 km/h</span>
+                        </div>
+                        <input type="range" id="sim-speed-slider" class="custom-slider" min="0" max="40" value="0">
+                    </div>
+                    <!-- Battery Charge slider -->
+                    <div class="sim-row">
+                        <div class="sim-label-container">
+                            <span>Poziom baterii</span>
+                            <span class="sim-val" id="sim-battery-val">85 %</span>
+                        </div>
+                        <input type="range" id="sim-battery-slider" class="custom-slider" min="0" max="100" value="85">
+                    </div>
+                    <!-- Temperature slider -->
+                    <div class="sim-row">
+                        <div class="sim-label-container">
+                            <span>Temperatura silnika</span>
+                            <span class="sim-val" id="sim-temp-val">28 °C</span>
+                        </div>
+                        <input type="range" id="sim-temp-slider" class="custom-slider" min="15" max="85" value="28">
+                    </div>
+                </div>
+            </section>
+
+            <!-- Diagnostics & Telemetry Info -->
+            <section class="card telemetry-card">
+                <h3>Szczegółowa telemetria</h3>
+                <div class="telemetry-grid">
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Odo (Całkowity przebieg)</span>
+                        <span class="telemetry-value" id="tel-odo">124.8 km</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Napięcie baterii</span>
+                        <span class="telemetry-value" id="tel-voltage">38.4 V</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Natężenie prądu</span>
+                        <span class="telemetry-value" id="tel-current">0.0 A</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Moc chwilowa</span>
+                        <span class="telemetry-value" id="tel-power">0 W</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Cykle ładowania</span>
+                        <span class="telemetry-value" id="tel-charge-cycles">42</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="telemetry-label">Model Kontrolera (ESC)</span>
+                        <span class="telemetry-value" id="tel-controller">Xiaomi DRV 1.5.4</span>
+                    </div>
+                    <div class="telemetry-item full-width">
+                        <span class="telemetry-label">Serial Number hulajnogi</span>
+                        <span class="telemetry-value monospace" id="tel-serial">N4GSD2021C3482</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Terminal log for HEX commands -->
+            <section class="card terminal-card">
+                <div class="card-header">
+                    <h3>Konsola Bluetooth HEX</h3>
+                    <button class="btn-clear" id="btn-clear-terminal">Wyczyść</button>
+                </div>
+                <div class="terminal-log-wrapper">
+                    <div class="terminal-log" id="terminal-output">
+                        <div class="log-line info">[SYS] Aplikacja uruchomiona. Wybierz markę i kliknij Połącz.</div>
+                        <div class="log-line info">[SYS] Tryb demonstracyjny (SIMULATOR) jest domyślnie włączony.</div>
+                    </div>
+                </div>
+            </section>
+        </main>
+        
+        <!-- Safety Alert overlay for high speed mode -->
+        <div class="safety-banner hidden" id="safety-alert">
+            <svg class="safety-icon" viewBox="0 0 24 24">
+                <path fill="currentColor" d="M12 2L1 21h22L12 2zm1 14h-2v-2h2v2zm0-4h-2V8h2v4z"/>
+            </svg>
+            <span>Ostrzeżenie: Odblokowano prędkość powyżej 20 km/h! Jedź odpowiedzialnie.</span>
+        </div>
+    </div>
+
+    <!-- Application Script -->
+    <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "appId": "com.voltscoot.pro",
+  "appName": "VoltScoot Pro",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
