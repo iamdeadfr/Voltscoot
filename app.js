@@ -253,10 +253,11 @@ function toHexString(byteArray) {
     }).join(' ');
 }
 
-function toHexStringNoSpaces(byteArray) {
+// Convert byte array to space-separated hex string (required by native Capacitor BLE plugin)
+function toHexStringForBLE(byteArray) {
     return Array.from(byteArray, byte => {
-        return ('0' + (byte & 0xFF).toString(16)).slice(-2).toUpperCase();
-    }).join('');
+        return ('0' + (byte & 0xFF).toString(16)).slice(-2);
+    }).join(' ');
 }
 
 // --- Ninebot/Xiaomi Checksum calculator ---
@@ -325,11 +326,7 @@ function hexStringToByteArray(hexString) {
     return new Uint8Array(bytes);
 }
 
-function toHexStringNoSpaces(byteArray) {
-    return Array.from(byteArray, byte => {
-        return ('0' + (byte & 0xFF).toString(16)).slice(-2);
-    }).join('');
-}
+// (toHexStringForBLE defined above - single definition used for all native BLE writes)
 
 // --- Unified BLE Wrapper (PWA/Web + Native Capacitor App) ---
 const BLE = {
@@ -755,7 +752,9 @@ const BLE = {
         }
         
         if (device.isNative) {
-            const hexString = toHexStringNoSpaces(byteArray);
+            // Native Capacitor BLE plugin requires space-separated hex string
+            const hexString = toHexStringForBLE(byteArray);
+            logToTerminal(`[BLE] Native write hex: ${hexString}`, 'tx');
             try {
                 // Try normal write first
                 await window.Capacitor.Plugins.BluetoothLe.write({
@@ -804,6 +803,59 @@ const BLE = {
     }
 };
 
+let telemetryPollInterval = null;
+
+function startTelemetryPolling() {
+    if (telemetryPollInterval) {
+        clearInterval(telemetryPollInterval);
+    }
+    
+    let pollCount = 0;
+    telemetryPollInterval = setInterval(async () => {
+        if (!state.connected || state.demoMode) {
+            clearInterval(telemetryPollInterval);
+            telemetryPollInterval = null;
+            return;
+        }
+        
+        try {
+            const brand = state.scooterBrand;
+            const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+            
+            if (writeUuid && state.device) {
+                // Alternately poll Xiaomi/Ninebot registers 0x1B and 0x22
+                if (pollCount % 2 === 0) {
+                    // Query Register 0x22 (Speed, battery telemetry - read 14 bytes)
+                    const pollPacket = buildXiaomiPacket(0x20, 0x01, 0x22, [0x0E]);
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, pollPacket);
+                } else {
+                    // Query Register 0x1B (Comprehensive telemetry - read 16 bytes)
+                    const pollPacket = buildXiaomiPacket(0x20, 0x01, 0x1B, [0x10]);
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, pollPacket);
+                }
+                
+                // If generic/Kukirin, also poll ASCII status commands
+                if (brand !== 'xiaomi' && brand !== 'ninebot') {
+                    const encoder = new TextEncoder();
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("POLL\nSTATUS\n"));
+                }
+                
+                pollCount++;
+            }
+        } catch (err) {
+            console.error('Telemetry polling error:', err);
+        }
+    }, 400); // Poll every 400ms for responsive updates
+}
+
+function stopTelemetryPolling() {
+    if (telemetryPollInterval) {
+        clearInterval(telemetryPollInterval);
+        telemetryPollInterval = null;
+    }
+}
+
 // --- Connection Handlers ---
 async function handleConnect() {
     if (state.demoMode) {
@@ -842,14 +894,23 @@ async function handleConnect() {
         state.connected = true;
         logToTerminal('[BLE] Połączenie z hulajnogą zostało pomyślnie zestawione!', 'rx');
         
-        // Send initial handshake if Xiaomi
-        if (brand === 'xiaomi') {
-            logToTerminal('[TX] Wysyłanie inicjalizacji protokołu Xiaomi...', 'tx');
-            const initPacket = new Uint8Array(protocol.initCommand);
-            logToTerminal(`[TX] HEX: ${toHexString(initPacket)}`, 'tx');
-            const targetWriteUuid = protocol.characteristicUuid || BLE._resolvedWriteUuid;
-            await BLE.write(state.device, protocol.serviceUuid, targetWriteUuid, initPacket);
+        // Send initial handshakes and query serial number for Xiaomi/Ninebot or hybrid clones
+        const targetWriteUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+        if (targetWriteUuid) {
+            if (brand === 'xiaomi' || brand === 'ninebot' || brand.startsWith('kukirin') || brand === 'generic' || brand === 'ausom') {
+                logToTerminal('[TX] Wysyłanie inicjalizacji protokołu telemetrycznego...', 'tx');
+                const initCommand = protocol.initCommand || BLE_PROTOCOLS.xiaomi.initCommand;
+                const initPacket = new Uint8Array(initCommand);
+                await BLE.write(state.device, protocol.serviceUuid, targetWriteUuid, initPacket);
+                
+                // Read serial number (reg 0x10) to fetch firmware/brand config details
+                const readSerialPacket = buildXiaomiPacket(0x20, 0x01, 0x10, [0x0E]);
+                await BLE.write(state.device, protocol.serviceUuid, targetWriteUuid, readSerialPacket);
+            }
         }
+        
+        // Start the polling loop for responsive status updates
+        startTelemetryPolling();
         
         updateConnectionStateUI();
         
@@ -876,6 +937,9 @@ async function handleDisconnect() {
 function onDeviceDisconnected() {
     state.connected = false;
     state.device = null;
+    
+    // Stop telemetry polling loop
+    stopTelemetryPolling();
     
     logToTerminal('[SYS] Hulajnoga została rozłączona.', 'warn');
     updateConnectionStateUI();
@@ -929,6 +993,53 @@ function parseXiaomiTelemetry(data) {
                 logToTerminal(`[SYS] Odczytano Serial Number: ${serial}`, 'info');
                 checkSerialAndUnlockState();
                 break;
+            case 0x1B: // Comprehensive status register
+                if (payload.length >= 14) {
+                    // 1. Speed (scaled or raw)
+                    const speedRaw = payload[9] | (payload[10] << 8);
+                    if (speedRaw > 1000) {
+                        state.speed = speedRaw / 1000;
+                    } else if (speedRaw > 100) {
+                        state.speed = speedRaw / 100;
+                    } else if (speedRaw > 10) {
+                        state.speed = speedRaw / 10;
+                    } else {
+                        state.speed = speedRaw;
+                    }
+                    
+                    // 2. Battery SoC (%)
+                    const battVal = payload[8];
+                    if (battVal > 0 && battVal <= 100) {
+                        state.battery = battVal;
+                    }
+                    
+                    // 3. Voltage (0.01V)
+                    const voltRaw = payload[4] | (payload[5] << 8);
+                    if (voltRaw > 0) {
+                        state.voltage = voltRaw / 100; // e.g. 4200 -> 42.0V
+                    }
+                    
+                    // 4. Current (0.01A)
+                    const currRaw = payload[2] | (payload[3] << 8);
+                    const int16Curr = currRaw > 32767 ? currRaw - 65536 : currRaw;
+                    state.current = int16Curr / 100;
+                    state.power = Math.round(state.voltage * state.current);
+                    
+                    // 5. Temperature
+                    const tempVal = payload[13];
+                    if (tempVal > 0 && tempVal < 100) {
+                        state.temperature = tempVal;
+                    }
+                    
+                    // 6. Odometer (0.1 km scale)
+                    const odoRaw = payload[11] | (payload[12] << 8);
+                    if (odoRaw > 0) {
+                        state.odometer = odoRaw / 10;
+                    }
+                    
+                    updateUI();
+                }
+                break;
             case 0x22: // Speed, battery telemetry
                 if (payload.length >= 6) {
                     const speedRaw = payload[0] | (payload[1] << 8);
@@ -976,46 +1087,85 @@ function parseGenericTelemetry(data) {
         return;
     }
     
-    try {
-        const text = new TextDecoder().decode(data);
-        logToTerminal(`[RX ASCII] ${text}`, 'rx');
-        
-        // Simple regex to parse standard strings (like "S:24,B:80,T:35")
-        const speedMatch = text.match(/(?:S|speed|spd|s)[:=](\d+(?:\.\d+)?)/i);
-        const batteryMatch = text.match(/(?:B|battery|batt|bat|b)[:=](\d+)/i);
-        const tempMatch = text.match(/(?:T|temperature|temp|t)[:=](\d+)/i);
-        
-        if (speedMatch) {
-            state.speed = parseFloat(speedMatch[1]);
+    // Detect if the array contains binary data (non-printable ASCII)
+    let isAscii = true;
+    for (let i = 0; i < data.length; i++) {
+        const c = data[i];
+        if (c !== 9 && c !== 10 && c !== 13 && (c < 32 || c > 126)) {
+            isAscii = false;
+            break;
         }
-        if (batteryMatch) {
-            state.battery = parseInt(batteryMatch[1], 10);
-        }
-        if (tempMatch) {
-            state.temperature = parseInt(tempMatch[1], 10);
-        }
-        
-        // CSV fallback
-        if (!speedMatch && text.includes(',')) {
-            const parts = text.split(',');
-            if (parts.length >= 2) {
-                const spd = parseFloat(parts[0]);
-                const bat = parseInt(parts[1], 10);
-                if (!isNaN(spd)) state.speed = spd;
-                if (!isNaN(bat)) state.battery = bat;
-                if (parts.length >= 3) {
-                    const tmp = parseInt(parts[2], 10);
-                    if (!isNaN(tmp)) state.temperature = tmp;
+    }
+    
+    if (isAscii) {
+        try {
+            const text = new TextDecoder().decode(data);
+            logToTerminal(`[RX ASCII] ${text}`, 'rx');
+            
+            // Simple regex to parse standard strings (like "S:24,B:80,T:35")
+            const speedMatch = text.match(/(?:S|speed|spd|s)[:=](\d+(?:\.\d+)?)/i);
+            const batteryMatch = text.match(/(?:B|battery|batt|bat|b)[:=](\d+)/i);
+            const tempMatch = text.match(/(?:T|temperature|temp|t)[:=](\d+)/i);
+            
+            if (speedMatch) {
+                state.speed = parseFloat(speedMatch[1]);
+            }
+            if (batteryMatch) {
+                state.battery = parseInt(batteryMatch[1], 10);
+            }
+            if (tempMatch) {
+                state.temperature = parseInt(tempMatch[1], 10);
+            }
+            
+            // CSV fallback
+            if (!speedMatch && text.includes(',')) {
+                const parts = text.split(',');
+                if (parts.length >= 2) {
+                    const spd = parseFloat(parts[0]);
+                    const bat = parseInt(parts[1], 10);
+                    if (!isNaN(spd)) state.speed = spd;
+                    if (!isNaN(bat)) state.battery = bat;
+                    if (parts.length >= 3) {
+                        const tmp = parseInt(parts[2], 10);
+                        if (!isNaN(tmp)) state.temperature = tmp;
+                    }
                 }
+            }
+            
+            updateUI();
+        } catch (e) {
+            logToTerminal(`[SYS] Błąd dekodowania ASCII: ${e.message}`, 'err');
+        }
+    } else {
+        // Binary parsing fallback
+        logToTerminal(`[RX BINARY] Długość: ${data.length} bajtów. HEX: ${toHexString(data)}`, 'rx');
+        
+        // 1. Jipin/QS-S4 15-byte protocol check
+        if (data.length >= 15) {
+            let xorSum = 0;
+            for (let i = 0; i < 14; i++) {
+                xorSum ^= data[i];
+            }
+            const cksumOk = (xorSum === data[14]);
+            
+            if (cksumOk) {
+                const offset = data[3];
+                const speedByte = (data[8] - offset + 256) % 256;
+                state.speed = speedByte / 2; // JP speed units
+                
+                const battByte = (data[11] - offset + 256) % 256;
+                if (battByte >= 0 && battByte <= 100) {
+                    state.battery = battByte;
+                }
+                updateUI();
+                return;
             }
         }
         
-        updateUI();
-    } catch (e) {
-        // Binary parsing fallback for simple UART modules (speed in byte 0, battery in byte 1)
+        // 2. Simple fallback (speed in byte 0, battery in byte 1)
         if (data.length >= 2) {
             state.speed = data[0];
-            state.battery = data[1];
+            state.battery = Math.min(100, Math.max(0, data[1]));
             if (data.length >= 3) {
                 state.temperature = data[2];
             }
@@ -1172,13 +1322,21 @@ async function toggleLights() {
             }, 100);
         }
     } else {
-        // Generic protocol send ASCII "LIGHT_ON" or "LIGHT_OFF"
+        // Generic protocol: send BOTH ASCII "LIGHT_ON"/"LIGHT_OFF" and Xiaomi/Ninebot packet (in case of hybrid clones)
         const cmd = state.lightsOn ? "LIGHT_ON\n" : "LIGHT_OFF\n";
         const encoder = new TextEncoder();
         logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
+        
+        const val = state.lightsOn ? 0x64 : 0x00;
+        const packet = buildXiaomiPacket(0x20, 0x03, 0x7C, [val, 0x00]);
+        logToTerminal(`[TX] Wysyłanie pakietu klona Xiaomi/Ninebot: ${toHexString(packet)}`, 'tx');
+        
         if (!state.demoMode) {
-            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+            if (writeUuid) {
+                await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
+                await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
+            }
         }
     }
     
@@ -1219,13 +1377,21 @@ async function toggleLock() {
             }, 150);
         }
     } else {
-        // Generic ASCII Command
+        // Generic: send BOTH ASCII and Xiaomi/Ninebot clone packet for hybrid controllers
         const cmd = state.locked ? "LOCK\n" : "UNLOCK\n";
         const encoder = new TextEncoder();
         logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
+        
+        const lockVal = state.locked ? 0x01 : 0x00;
+        const packet = buildXiaomiPacket(0x20, 0x03, 0x70, [lockVal, 0x00]);
+        logToTerminal(`[TX] Wysyłanie pakietu klona Xiaomi/Ninebot: ${toHexString(packet)}`, 'tx');
+        
         if (!state.demoMode) {
-            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+            if (writeUuid) {
+                await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
+                await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
+            }
         }
     }
     
@@ -1265,11 +1431,15 @@ async function triggerQuickUnlock() {
                     await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
                 }
             } else {
-                // KuKirin / Generic locked commands
+                // KuKirin / Generic: send BOTH ASCII and Xiaomi/Ninebot clone packets
                 if (!state.demoMode && state.connected) {
                     const encoder = new TextEncoder();
-                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_LIMIT_20\nSPEED_LOCK\nLIMIT_20\n"));
+                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+                    if (writeUuid) {
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_LIMIT_20\nSPEED_LOCK\nLIMIT_20\n"));
+                        const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [20, 0x00]);
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
+                    }
                 }
             }
             updateUI();
@@ -1292,11 +1462,15 @@ async function triggerQuickUnlock() {
                     await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
                 }
             } else {
-                // KuKirin / Generic unlocked commands
+                // KuKirin / Generic: send BOTH ASCII and Xiaomi/Ninebot clone packets
                 if (!state.demoMode && state.connected) {
                     const encoder = new TextEncoder();
-                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_UNLIMITED\nSPEED_UNLIMIT\nSPEED_UNLOCK\nSPEED_LIMIT_OFF\nUNLIMIT\n"));
+                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+                    if (writeUuid) {
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_UNLIMITED\nSPEED_UNLIMIT\nSPEED_UNLOCK\nSPEED_LIMIT_OFF\nUNLIMIT\n"));
+                        const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [55, 0x00]);
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
+                    }
                 }
             }
             updateUI();
@@ -1341,20 +1515,33 @@ async function setRideMode(mode) {
                 }, 100);
             }
         } else {
-            // Generic ASCII
+            // Generic: send BOTH ASCII commands AND Xiaomi/Ninebot clone packet for hybrid controllers
             let cmd = "MODE_ECO\nMODE_1\n";
             if (mode === 'sport') cmd = "MODE_SPORT\nMODE_2\n";
             if (mode === 'race') cmd = "MODE_RACE\nMODE_3\n";
             
+            let val = 0x00;
+            if (mode === 'sport') val = 0x01;
+            if (mode === 'race') val = 0x02;
+            
             const encoder = new TextEncoder();
             logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim().replace('\n', ' / ')}`, 'tx');
+            
+            const xiaomiPacket = buildXiaomiPacket(0x20, 0x03, 0x6F, [val, 0x00]);
+            logToTerminal(`[TX] Wysyłanie pakietu klona Xiaomi/Ninebot: ${toHexString(xiaomiPacket)}`, 'tx');
+            
             if (!state.demoMode) {
-                const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-                const cmdLines = cmd.split('\n');
-                for (const line of cmdLines) {
-                    if (line) {
-                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(line + "\n"));
+                const writeUuid = protocol.characteristicUuid || protocol.writeUuid || BLE._resolvedWriteUuid;
+                if (writeUuid) {
+                    // Send ASCII lines
+                    const cmdLines = cmd.split('\n');
+                    for (const line of cmdLines) {
+                        if (line) {
+                            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(line + "\n"));
+                        }
                     }
+                    // Send Xiaomi/Ninebot clone binary packet
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, xiaomiPacket);
                 }
             }
         }

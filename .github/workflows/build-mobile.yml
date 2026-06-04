@@ -3,6 +3,8 @@ name: Build Mobile App (APK & IPA)
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -16,16 +18,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 18
+          cache: 'npm'
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '17'
+          cache: 'gradle'
 
       - name: Install Dependencies
         run: |
-          npm install
+          npm ci || npm install
 
       - name: Create Web Assets Directory
         run: |
@@ -58,10 +62,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 18
+          cache: 'npm'
 
       - name: Install Dependencies
         run: |
-          npm install
+          npm ci || npm install
 
       - name: Create Web Assets Directory
         run: |
@@ -80,6 +85,7 @@ jobs:
                      -scheme App \
                      -sdk iphoneos \
                      -configuration Debug \
+                     -derivedDataPath build \
                      CODE_SIGNING_ALLOWED=NO \
                      CODE_SIGNING_REQUIRED=NO \
                      clean build
@@ -87,7 +93,7 @@ jobs:
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r /Users/runner/Library/Developer/Xcode/DerivedData/*/Build/Products/Debug-iphoneos/App.app Payload/
+          cp -r ios/App/build/Build/Products/Debug-iphoneos/App.app Payload/
           zip -r VoltScoot.ipa Payload
 
       - name: Upload iOS IPA
