@@ -32,9 +32,8 @@ jobs:
           mkdir -p www
           cp index.html styles.css app.js manifest.json sw.js icon-192.png icon-512.png www/
 
-      - name: Initialize Capacitor Android
+      - name: Sync Capacitor Android
         run: |
-          npx cap add android
           npx cap sync android
 
       - name: Build Android APK
@@ -69,9 +68,8 @@ jobs:
           mkdir -p www
           cp index.html styles.css app.js manifest.json sw.js icon-192.png icon-512.png www/
 
-      - name: Initialize Capacitor iOS
+      - name: Sync Capacitor iOS
         run: |
-          npx cap add ios
           npx cap sync ios
 
       - name: Build iOS Xcode App
