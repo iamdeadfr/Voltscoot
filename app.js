@@ -18,6 +18,18 @@ const BLE_PROTOCOLS = {
     generic: {
         serviceUuid: '0000ffe0-0000-1000-8000-00805f9b34fb', // Standard JDY-23/HM-10
         characteristicUuid: '0000ffe1-0000-1000-8000-00805f9b34fb'
+    },
+    kukirin_g2: {
+        serviceUuid: '0000ffe0-0000-1000-8000-00805f9b34fb',
+        characteristicUuid: '0000ffe1-0000-1000-8000-00805f9b34fb'
+    },
+    kukirin_g3: {
+        serviceUuid: '0000ffe0-0000-1000-8000-00805f9b34fb',
+        characteristicUuid: '0000ffe1-0000-1000-8000-00805f9b34fb'
+    },
+    kukirin_g4: {
+        serviceUuid: '0000ffe0-0000-1000-8000-00805f9b34fb',
+        characteristicUuid: '0000ffe1-0000-1000-8000-00805f9b34fb'
     }
 };
 
@@ -31,9 +43,17 @@ const BRAND_LIMITS = {
         locked: { eco: 15, sport: 20, race: 25 },
         unlocked: { eco: 15, sport: 25, race: 32 }
     },
-    kukirin: {
-        locked: { eco: 15, sport: 25, race: 40 },
-        unlocked: { eco: 20, sport: 35, race: 55 }
+    kukirin_g2: {
+        locked: { eco: 15, sport: 22, race: 25 },
+        unlocked: { eco: 25, sport: 35, race: 45 }
+    },
+    kukirin_g3: {
+        locked: { eco: 15, sport: 22, race: 25 },
+        unlocked: { eco: 25, sport: 38, race: 50 }
+    },
+    kukirin_g4: {
+        locked: { eco: 15, sport: 22, race: 25 },
+        unlocked: { eco: 30, sport: 50, race: 70 }
     },
     ausom: {
         locked: { eco: 15, sport: 25, race: 40 },
@@ -289,6 +309,153 @@ function updateBrandInfo() {
     }
 }
 
+function hexStringToByteArray(hexString) {
+    if (!hexString) return new Uint8Array(0);
+    const hex = hexString.replace(/\s+/g, '');
+    const bytes = [];
+    for (let i = 0; i < hex.length; i += 2) {
+        bytes.push(parseInt(hex.substr(i, 2), 16));
+    }
+    return new Uint8Array(bytes);
+}
+
+function toHexStringNoSpaces(byteArray) {
+    return Array.from(byteArray, byte => {
+        return ('0' + (byte & 0xFF).toString(16)).slice(-2);
+    }).join('');
+}
+
+// --- Unified BLE Wrapper (PWA/Web + Native Capacitor App) ---
+const BLE = {
+    isNative() {
+        return (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() !== 'web');
+    },
+    
+    async initialize() {
+        if (this.isNative()) {
+            try {
+                await window.Capacitor.Plugins.BluetoothLe.initialize();
+                logToTerminal('[BLE] Zainicjalizowano natywny moduł BLE.', 'info');
+            } catch (e) {
+                logToTerminal(`[BLE] Błąd inicjalizacji natywnego BLE: ${e.message}`, 'err');
+            }
+        }
+    },
+    
+    async requestDevice(serviceUuid) {
+        if (this.isNative()) {
+            await this.initialize();
+            
+            if (window.Capacitor.Plugins.BluetoothLe.requestPermissions) {
+                try {
+                    await window.Capacitor.Plugins.BluetoothLe.requestPermissions();
+                    logToTerminal('[BLE] Nadano uprawnienia Bluetooth na urządzeniu.', 'info');
+                } catch (err) {
+                    logToTerminal(`[BLE] Błąd uprawnień: ${err.message}`, 'warn');
+                }
+            }
+            
+            logToTerminal('[BLE] Oczekiwanie na wybór urządzenia Bluetooth...', 'info');
+            const device = await window.Capacitor.Plugins.BluetoothLe.requestDevice({
+                services: [serviceUuid]
+            });
+            logToTerminal(`[BLE] Wybrano natywne urządzenie: ${device.name || 'Hulajnoga'} (${device.deviceId})`, 'info');
+            return {
+                id: device.deviceId,
+                name: device.name || 'Hulajnoga',
+                isNative: true
+            };
+        } else {
+            const options = {
+                acceptAllDevices: true,
+                optionalServices: [serviceUuid]
+            };
+            logToTerminal(`[BLE] Oczekiwanie na wybór urządzenia (Web Bluetooth API)...`, 'info');
+            const device = await navigator.bluetooth.requestDevice(options);
+            logToTerminal(`[BLE] Wybrano urządzenie: ${device.name || 'Hulajnoga'}`, 'info');
+            return device;
+        }
+    },
+    
+    async connect(device, serviceUuid, onDisconnect) {
+        if (device.isNative) {
+            const key = `disconnected|${device.id}`;
+            if (this._disconnectListener) {
+                await this._disconnectListener.remove();
+            }
+            this._disconnectListener = await window.Capacitor.Plugins.BluetoothLe.addListener(key, () => {
+                onDisconnect();
+            });
+            
+            await window.Capacitor.Plugins.BluetoothLe.connect({ deviceId: device.id });
+            logToTerminal('[BLE] Natywne połączenie nawiązane.', 'info');
+            return {};
+        } else {
+            device.addEventListener('gattserverdisconnected', onDisconnect);
+            const server = await device.gatt.connect();
+            const service = await server.getPrimaryService(serviceUuid);
+            this._webService = service;
+            logToTerminal('[BLE] Połączenie GATT Web nawiązane.', 'info');
+            return { server, service };
+        }
+    },
+    
+    async disconnect(device) {
+        if (device.isNative) {
+            if (this._disconnectListener) {
+                await this._disconnectListener.remove();
+                this._disconnectListener = null;
+            }
+            await window.Capacitor.Plugins.BluetoothLe.disconnect({ deviceId: device.id });
+        } else {
+            if (device && device.gatt && device.gatt.connected) {
+                device.gatt.disconnect();
+            }
+        }
+    },
+    
+    async startNotifications(device, serviceUuid, characteristicUuid, callback) {
+        if (device.isNative) {
+            const key = `notification|${device.id}|${serviceUuid}|${characteristicUuid}`;
+            if (this._notificationListener) {
+                await this._notificationListener.remove();
+            }
+            this._notificationListener = await window.Capacitor.Plugins.BluetoothLe.addListener(key, (event) => {
+                const bytes = hexStringToByteArray(event.value);
+                callback(bytes);
+            });
+            await window.Capacitor.Plugins.BluetoothLe.startNotifications({
+                deviceId: device.id,
+                service: serviceUuid,
+                characteristic: characteristicUuid
+            });
+        } else {
+            const characteristic = await this._webService.getCharacteristic(characteristicUuid);
+            await characteristic.startNotifications();
+            characteristic.addEventListener('characteristicvaluechanged', (event) => {
+                const value = event.target.value;
+                callback(new Uint8Array(value.buffer));
+            });
+            return characteristic;
+        }
+    },
+    
+    async write(device, serviceUuid, characteristicUuid, byteArray) {
+        if (device.isNative) {
+            const hexString = toHexStringNoSpaces(byteArray);
+            await window.Capacitor.Plugins.BluetoothLe.write({
+                deviceId: device.id,
+                service: serviceUuid,
+                characteristic: characteristicUuid,
+                value: hexString
+            });
+        } else {
+            const characteristic = await this._webService.getCharacteristic(characteristicUuid);
+            await characteristic.writeValue(byteArray);
+        }
+    }
+};
+
 // --- Connection Handlers ---
 async function handleConnect() {
     if (state.demoMode) {
@@ -303,41 +470,23 @@ async function handleConnect() {
         return;
     }
 
-    // Real BLE connection via Web Bluetooth API
     logToTerminal('[SYS] Wyszukiwanie urządzeń Bluetooth...', 'info');
     const brand = state.scooterBrand;
     const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
     
     try {
-        // Request bluetooth device matching the service
-        const options = {
-            acceptAllDevices: true,
-            optionalServices: [protocol.serviceUuid]
-        };
+        state.device = await BLE.requestDevice(protocol.serviceUuid);
+        logToTerminal(`[BLE] Wybrano urządzenie: ${state.device.name}. Nawiązywanie połączenia...`, 'info');
         
-        logToTerminal(`[BLE] navigator.bluetooth.requestDevice z usługą ${protocol.serviceUuid}...`, 'info');
-        state.device = await navigator.bluetooth.requestDevice(options);
+        await BLE.connect(state.device, protocol.serviceUuid, onDeviceDisconnected);
         
-        logToTerminal(`[BLE] Wybrano urządzenie: ${state.device.name}. Nawiązywanie połączenia GATT...`, 'info');
-        state.server = await state.device.gatt.connect();
+        logToTerminal('[BLE] Pobieranie usługi i charakterystyk...', 'info');
         
-        logToTerminal('[BLE] Połączono z serwerem GATT. Pobieranie usługi...', 'info');
-        state.service = await state.server.getPrimaryService(protocol.serviceUuid);
-        
-        logToTerminal('[BLE] Pobieranie charakterystyk...', 'info');
-        
-        if (brand === 'ninebot') {
-            state.writeCharacteristic = await state.service.getCharacteristic(protocol.writeUuid);
-            state.notifyCharacteristic = await state.service.getCharacteristic(protocol.notifyUuid);
-        } else {
-            // Xiaomi and Generic use same UUID for both RX/TX
-            state.writeCharacteristic = await state.service.getCharacteristic(protocol.characteristicUuid);
-            state.notifyCharacteristic = state.writeCharacteristic;
-        }
+        const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : (protocol.characteristicUuid || protocol.writeUuid);
+        const notifyUuid = (brand === 'ninebot') ? protocol.notifyUuid : (protocol.characteristicUuid || protocol.writeUuid);
         
         // Listen to notifications
-        await state.notifyCharacteristic.startNotifications();
-        state.notifyCharacteristic.addEventListener('characteristicvaluechanged', handleNotifications);
+        await BLE.startNotifications(state.device, protocol.serviceUuid, notifyUuid, handleNotificationsData);
         
         state.connected = true;
         logToTerminal('[BLE] Połączenie z hulajnogą zostało pomyślnie zestawione!', 'rx');
@@ -347,13 +496,10 @@ async function handleConnect() {
             logToTerminal('[TX] Wysyłanie inicjalizacji protokołu Xiaomi...', 'tx');
             const initPacket = new Uint8Array(protocol.initCommand);
             logToTerminal(`[TX] HEX: ${toHexString(initPacket)}`, 'tx');
-            await state.writeCharacteristic.writeValue(initPacket);
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, initPacket);
         }
         
         updateConnectionStateUI();
-        
-        // Listen to disconnection
-        state.device.addEventListener('gattserverdisconnected', onDeviceDisconnected);
         
     } catch (error) {
         logToTerminal(`[ERR] Błąd połączenia Bluetooth: ${error.message}`, 'err');
@@ -361,11 +507,15 @@ async function handleConnect() {
     }
 }
 
-function handleDisconnect() {
+async function handleDisconnect() {
     logToTerminal('[SYS] Rozłączanie...', 'info');
     
-    if (state.device && state.device.gatt.connected) {
-        state.device.gatt.disconnect();
+    if (state.device) {
+        try {
+            await BLE.disconnect(state.device);
+        } catch (e) {
+            console.error('BLE disconnect error:', e);
+        }
     }
     
     onDeviceDisconnected();
@@ -374,10 +524,6 @@ function handleDisconnect() {
 function onDeviceDisconnected() {
     state.connected = false;
     state.device = null;
-    state.server = null;
-    state.service = null;
-    state.writeCharacteristic = null;
-    state.notifyCharacteristic = null;
     
     logToTerminal('[SYS] Hulajnoga została rozłączona.', 'warn');
     updateConnectionStateUI();
@@ -398,12 +544,7 @@ function updateConnectionStateUI() {
     }
 }
 
-// --- BLE Notification parsing ---
-function handleNotifications(event) {
-    const value = event.target.value;
-    const arrayBuffer = value.buffer;
-    const byteArray = new Uint8Array(arrayBuffer);
-    
+function handleNotificationsData(byteArray) {
     logToTerminal(`[RX] Otrzymano bajty: ${toHexString(byteArray)}`, 'rx');
     
     // Parse Telemetry based on Protocol
@@ -601,17 +742,21 @@ async function toggleLights() {
     state.lightsOn = !state.lightsOn;
     logToTerminal(`[SYS] Reflektor: ${state.lightsOn ? 'Włączanie' : 'Wyłączanie'}...`, 'info');
     
+    const brand = state.scooterBrand;
+    const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+    
     // Send BLE packet
     // Headlight is written to register 0x7C on Xiaomi (0x01 = On, 0x00 = Off)
-    if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
+    if (brand === 'xiaomi' || brand === 'ninebot') {
         const val = state.lightsOn ? 0x64 : 0x00; // M365 uses 0x64 for on, 0x00 for off in status register write
         const packet = buildXiaomiPacket(0x20, 0x03, 0x7C, [val, 0x00]);
         
         logToTerminal(`[TX] Wysyłanie pakietu świateł...`, 'tx');
         logToTerminal(`[TX] HEX: ${toHexString(packet)}`, 'tx');
         
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(packet);
+        if (!state.demoMode) {
+            const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
         } else {
             // Simulated response
             setTimeout(() => {
@@ -625,8 +770,9 @@ async function toggleLights() {
         const cmd = state.lightsOn ? "LIGHT_ON\n" : "LIGHT_OFF\n";
         const encoder = new TextEncoder();
         logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(encoder.encode(cmd));
+        if (!state.demoMode) {
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
         }
     }
     
@@ -643,7 +789,10 @@ async function toggleLock() {
     state.locked = !state.locked;
     logToTerminal(`[SYS] Blokada antykradzieżowa: ${state.locked ? 'Włączanie' : 'Wyłączanie'}...`, 'info');
     
-    if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
+    const brand = state.scooterBrand;
+    const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+    
+    if (brand === 'xiaomi' || brand === 'ninebot') {
         // Lock register is 0x70. Lock value is 0x01 (or 0x02), unlock is 0x00
         const lockVal = state.locked ? 0x01 : 0x00;
         const packet = buildXiaomiPacket(0x20, 0x03, 0x70, [lockVal, 0x00]);
@@ -651,8 +800,9 @@ async function toggleLock() {
         logToTerminal(`[TX] Wysyłanie pakietu blokady...`, 'tx');
         logToTerminal(`[TX] HEX: ${toHexString(packet)}`, 'tx');
         
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(packet);
+        if (!state.demoMode) {
+            const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
         } else {
             // Simulated response
             setTimeout(() => {
@@ -667,8 +817,9 @@ async function toggleLock() {
         const cmd = state.locked ? "LOCK\n" : "UNLOCK\n";
         const encoder = new TextEncoder();
         logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(encoder.encode(cmd));
+        if (!state.demoMode) {
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
         }
     }
     
@@ -719,7 +870,10 @@ async function setRideMode(mode) {
     state.mode = mode;
     logToTerminal(`[SYS] Zmiana trybu jazdy na: ${mode.toUpperCase()}`, 'info');
     
-    if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
+    const brand = state.scooterBrand;
+    const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+    
+    if (brand === 'xiaomi' || brand === 'ninebot') {
         // Mode register: typically 0x6F or 0xA6. Let's write to 0x6F
         // Eco = 0x00, Sport = 0x01, Race = 0x02
         let val = 0x00;
@@ -731,8 +885,9 @@ async function setRideMode(mode) {
         logToTerminal(`[TX] Wysyłanie pakietu zmiany trybu...`, 'tx');
         logToTerminal(`[TX] HEX: ${toHexString(packet)}`, 'tx');
         
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(packet);
+        if (!state.demoMode) {
+            const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
         } else {
             // Simulated response
             setTimeout(() => {
@@ -749,8 +904,9 @@ async function setRideMode(mode) {
         
         const encoder = new TextEncoder();
         logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
-        if (!state.demoMode && state.writeCharacteristic) {
-            await state.writeCharacteristic.writeValue(encoder.encode(cmd));
+        if (!state.demoMode) {
+            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
         }
     }
     
@@ -851,9 +1007,11 @@ async function applyTuningParameters() {
             logToTerminal(`[TUNING] Wgrywanie nowej sygnatury do rejestru 0x10...`, 'info');
             logToTerminal(`[TX] HEX: ${toHexString(writeSerialPacket)}`, 'tx');
             
-            if (!state.demoMode && state.writeCharacteristic) {
+            if (!state.demoMode) {
                 try {
-                    await state.writeCharacteristic.writeValue(writeSerialPacket);
+                    const protocol = BLE_PROTOCOLS[state.scooterBrand] || BLE_PROTOCOLS.generic;
+                    const writeUuid = (state.scooterBrand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, writeSerialPacket);
                 } catch (err) {
                     showTuningStatus('Błąd zapisu Bluetooth!', 'error');
                     logToTerminal(`[ERR] Błąd zapisu Serial: ${err.message}`, 'err');
@@ -877,9 +1035,11 @@ async function applyTuningParameters() {
                 logToTerminal(`[TX] Wgrywanie limitu prędkości (${speedLimitVal} km/h) do rejestru 0x7B...`, 'tx');
                 logToTerminal(`[TX] HEX: ${toHexString(speedLimitPacket)}`, 'tx');
                 
-                if (!state.demoMode && state.writeCharacteristic) {
+                if (!state.demoMode) {
                     try {
-                        await state.writeCharacteristic.writeValue(speedLimitPacket);
+                        const protocol = BLE_PROTOCOLS[state.scooterBrand] || BLE_PROTOCOLS.generic;
+                        const writeUuid = (state.scooterBrand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
                     } catch (err) {
                         showTuningStatus('Błąd zapisu parametru prędkości!', 'error');
                         logToTerminal(`[ERR] Błąd zapisu limitu: ${err.message}`, 'err');

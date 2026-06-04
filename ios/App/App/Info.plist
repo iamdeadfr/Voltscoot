@@ -45,5 +45,9 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Aplikacja wymaga dostępu do Bluetooth, aby łączyć się z hulajnogami Kukirin, Xiaomi i Segway Ninebot i zarządzać ich parametrami.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Aplikacja wymaga dostępu do Bluetooth, aby komunikować się z kontrolerem hulajnogi.</string>
 </dict>
 </plist>
