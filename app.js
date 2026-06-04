@@ -253,6 +253,12 @@ function toHexString(byteArray) {
     }).join(' ');
 }
 
+function toHexStringNoSpaces(byteArray) {
+    return Array.from(byteArray, byte => {
+        return ('0' + (byte & 0xFF).toString(16)).slice(-2).toUpperCase();
+    }).join('');
+}
+
 // --- Ninebot/Xiaomi Checksum calculator ---
 // Calculates sum of bytes (excluding header 0x55 0xAA), then XOR with 0xFFFF
 function calculateChecksum(payload) {
@@ -841,7 +847,8 @@ async function handleConnect() {
             logToTerminal('[TX] Wysyłanie inicjalizacji protokołu Xiaomi...', 'tx');
             const initPacket = new Uint8Array(protocol.initCommand);
             logToTerminal(`[TX] HEX: ${toHexString(initPacket)}`, 'tx');
-            await BLE.write(state.device, protocol.serviceUuid, writeUuid, initPacket);
+            const targetWriteUuid = protocol.characteristicUuid || BLE._resolvedWriteUuid;
+            await BLE.write(state.device, protocol.serviceUuid, targetWriteUuid, initPacket);
         }
         
         updateConnectionStateUI();
@@ -892,8 +899,10 @@ function updateConnectionStateUI() {
 function handleNotificationsData(byteArray) {
     logToTerminal(`[RX] Otrzymano bajty: ${toHexString(byteArray)}`, 'rx');
     
-    // Parse Telemetry based on Protocol
-    if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
+    // Auto-detect Xiaomi/Ninebot binary protocol (starts with 55 AA)
+    if (byteArray.length >= 2 && byteArray[0] === 0x55 && byteArray[1] === 0xAA) {
+        parseXiaomiTelemetry(byteArray);
+    } else if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
         parseXiaomiTelemetry(byteArray);
     } else {
         parseGenericTelemetry(byteArray);
@@ -902,15 +911,14 @@ function handleNotificationsData(byteArray) {
 
 // --- Xiaomi Packet Telemetry Parser ---
 function parseXiaomiTelemetry(data) {
-    // Xiaomi responses: 55 AA [LEN] [SRC] [TYPE] [REG] [PAYLOAD...] [CRC_L] [CRC_H]
     if (data[0] !== 0x55 || data[1] !== 0xAA) return; // invalid header
     
     const len = data[2];
-    const type = data[4]; // 0x00 Read answer or 0x01/0x02 etc.
+    const type = data[4];
     const reg = data[5];
     
-    // We are looking for data read answers
-    if (type === 0x00 || type === 0x04) {
+    // Accept read answers, writes, and spontaneous notifications (type 0x00, 0x04, 0x03, or direct telemetry registry updates)
+    if (type === 0x00 || type === 0x04 || type === 0x03 || reg === 0x22 || reg === 0x1A || reg === 0x1B) {
         const payload = data.slice(6, 6 + len - 3); // extract payload without type & register & checksum
         
         switch (reg) {
@@ -922,17 +930,37 @@ function parseXiaomiTelemetry(data) {
                 checkSerialAndUnlockState();
                 break;
             case 0x22: // Speed, battery telemetry
-                // Standard telemetry block
-                // speed is 2 bytes at payload index 0 and 1 (little-endian, in km/h * 1000 or similar depending on FW)
-                // battery is at index 4 (percentage)
                 if (payload.length >= 6) {
                     const speedRaw = payload[0] | (payload[1] << 8);
-                    state.speed = Math.max(0, speedRaw / 1000); // convert to km/h
-                    state.battery = payload[4];
                     
-                    // Temp is usually at index 5
-                    if (payload[5]) state.temperature = payload[5];
+                    // Adaptive Speed Parsing based on magnitude
+                    if (speedRaw > 1000) {
+                        state.speed = speedRaw / 1000; // e.g. 15000 -> 15 km/h
+                    } else if (speedRaw > 100) {
+                        state.speed = speedRaw / 100;  // e.g. 1500 -> 15 km/h
+                    } else if (speedRaw > 10) {
+                        state.speed = speedRaw / 10;   // e.g. 150 -> 15 km/h
+                    } else {
+                        state.speed = speedRaw;        // e.g. 15 -> 15 km/h
+                    }
                     
+                    // Corrected offsets: payload[4] is temperature, payload[5] is battery SoC
+                    let tempVal = payload[4];
+                    let battVal = payload[5];
+                    
+                    // Heuristics / Self-correcting for different clone controllers:
+                    if (battVal > 100 && tempVal <= 100) {
+                        const swap = battVal;
+                        battVal = tempVal;
+                        tempVal = swap;
+                    }
+                    
+                    if ((battVal <= 0 || battVal > 100) && payload[2] > 0 && payload[2] <= 100) {
+                        battVal = payload[2];
+                    }
+                    
+                    state.battery = Math.min(100, Math.max(0, battVal));
+                    state.temperature = tempVal;
                     updateUI();
                 }
                 break;
@@ -943,23 +971,56 @@ function parseXiaomiTelemetry(data) {
 }
 
 function parseGenericTelemetry(data) {
-    // Generic SPP bluetooth protocols often transmit ASCII text or small custom frames
+    if (data.length >= 2 && data[0] === 0x55 && data[1] === 0xAA) {
+        parseXiaomiTelemetry(data);
+        return;
+    }
+    
     try {
         const text = new TextDecoder().decode(data);
         logToTerminal(`[RX ASCII] ${text}`, 'rx');
         
         // Simple regex to parse standard strings (like "S:24,B:80,T:35")
-        const speedMatch = text.match(/S:(\d+)/);
-        const batteryMatch = text.match(/B:(\d+)/);
-        const tempMatch = text.match(/T:(\d+)/);
+        const speedMatch = text.match(/(?:S|speed|spd|s)[:=](\d+(?:\.\d+)?)/i);
+        const batteryMatch = text.match(/(?:B|battery|batt|bat|b)[:=](\d+)/i);
+        const tempMatch = text.match(/(?:T|temperature|temp|t)[:=](\d+)/i);
         
-        if (speedMatch) state.speed = parseInt(speedMatch[1], 10);
-        if (batteryMatch) state.battery = parseInt(batteryMatch[1], 10);
-        if (tempMatch) state.temperature = parseInt(tempMatch[1], 10);
+        if (speedMatch) {
+            state.speed = parseFloat(speedMatch[1]);
+        }
+        if (batteryMatch) {
+            state.battery = parseInt(batteryMatch[1], 10);
+        }
+        if (tempMatch) {
+            state.temperature = parseInt(tempMatch[1], 10);
+        }
+        
+        // CSV fallback
+        if (!speedMatch && text.includes(',')) {
+            const parts = text.split(',');
+            if (parts.length >= 2) {
+                const spd = parseFloat(parts[0]);
+                const bat = parseInt(parts[1], 10);
+                if (!isNaN(spd)) state.speed = spd;
+                if (!isNaN(bat)) state.battery = bat;
+                if (parts.length >= 3) {
+                    const tmp = parseInt(parts[2], 10);
+                    if (!isNaN(tmp)) state.temperature = tmp;
+                }
+            }
+        }
         
         updateUI();
     } catch (e) {
-        // raw data
+        // Binary parsing fallback for simple UART modules (speed in byte 0, battery in byte 1)
+        if (data.length >= 2) {
+            state.speed = data[0];
+            state.battery = data[1];
+            if (data.length >= 3) {
+                state.temperature = data[2];
+            }
+            updateUI();
+        }
     }
 }
 
