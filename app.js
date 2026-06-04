@@ -743,17 +743,57 @@ const BLE = {
         const svcUuid = this._resolvedServiceUuid || serviceUuid;
         const charUuid = this._resolvedWriteUuid || characteristicUuid;
         
+        if (!svcUuid || !charUuid) {
+            logToTerminal(`[BLE] Zapis pominięty: brak UUID (Svc: ${svcUuid}, Char: ${charUuid})`, 'warn');
+            return false;
+        }
+        
         if (device.isNative) {
             const hexString = toHexStringNoSpaces(byteArray);
-            await window.Capacitor.Plugins.BluetoothLe.write({
-                deviceId: device.id,
-                service: svcUuid,
-                characteristic: charUuid,
-                value: hexString
-            });
+            try {
+                // Try normal write first
+                await window.Capacitor.Plugins.BluetoothLe.write({
+                    deviceId: device.id,
+                    service: svcUuid,
+                    characteristic: charUuid,
+                    value: hexString
+                });
+                return true;
+            } catch (writeErr) {
+                logToTerminal(`[BLE] Zapis standardowy nieudany: ${writeErr.message}. Próba zapisu bez odpowiedzi...`, 'warn');
+                try {
+                    await window.Capacitor.Plugins.BluetoothLe.writeWithoutResponse({
+                        deviceId: device.id,
+                        service: svcUuid,
+                        characteristic: charUuid,
+                        value: hexString
+                    });
+                    logToTerminal(`[BLE] Zapis bez odpowiedzi powiódł się.`, 'info');
+                    return true;
+                } catch (writeWithoutRespErr) {
+                    logToTerminal(`[BLE] Zapis bez odpowiedzi również nieudany: ${writeWithoutRespErr.message}`, 'err');
+                    return false;
+                }
+            }
         } else {
-            const characteristic = await this._webService.getCharacteristic(charUuid);
-            await characteristic.writeValue(byteArray);
+            if (!this._webService) {
+                logToTerminal(`[BLE] Błąd Web: brak aktywnej usługi.`, 'err');
+                return false;
+            }
+            try {
+                const characteristic = await this._webService.getCharacteristic(charUuid);
+                try {
+                    await characteristic.writeValueWithResponse(byteArray);
+                    return true;
+                } catch (e) {
+                    logToTerminal(`[BLE] writeValueWithResponse nieudany, próba writeValueWithoutResponse...`, 'warn');
+                    await characteristic.writeValueWithoutResponse(byteArray);
+                    return true;
+                }
+            } catch (webWriteErr) {
+                logToTerminal(`[BLE] Zapis Web nieudany: ${webWriteErr.message}`, 'err');
+                return false;
+            }
         }
     }
 };
@@ -1139,29 +1179,69 @@ async function toggleLock() {
 }
 
 // --- Quick speed limit toggle button ---
-function triggerQuickUnlock() {
-    const brandLimits = BRAND_LIMITS[state.scooterBrand] || BRAND_LIMITS.generic;
+async function triggerQuickUnlock() {
+    const brand = state.scooterBrand;
+    const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+    const brandLimits = BRAND_LIMITS[brand] || BRAND_LIMITS.generic;
     
-    if (state.speedLimitUnlocked) {
-        // Revert to locked limit
-        state.speedLimitUnlocked = false;
-        state.speedLimit = brandLimits.locked.race;
-        logToTerminal(`[SYS] Szybkie odblokowanie: Przywrócono fabryczny limit dla ${state.scooterBrand.toUpperCase()}: ${brandLimits.locked.race} km/h.`, 'warn');
-        
-        if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
-            state.serialNumber = state.serialNumber.slice(0, 4) + 'E' + state.serialNumber.slice(5); // revert to EU 'E'
+    try {
+        if (state.speedLimitUnlocked) {
+            // Revert to locked limit
+            state.speedLimitUnlocked = false;
+            state.speedLimit = brandLimits.locked.race;
+            logToTerminal(`[SYS] Szybkie odblokowanie: Przywrócono fabryczny limit dla ${brand.toUpperCase()}: ${brandLimits.locked.race} km/h.`, 'warn');
+            
+            if (brand === 'xiaomi' || brand === 'ninebot') {
+                state.serialNumber = state.serialNumber.slice(0, 4) + 'E' + state.serialNumber.slice(5); // revert to EU 'E'
+                if (!state.demoMode && state.connected) {
+                    const encoder = new TextEncoder();
+                    const serialBytes = encoder.encode(state.serialNumber);
+                    const writeSerialPacket = buildXiaomiPacket(0x20, 0x03, 0x10, Array.from(serialBytes));
+                    const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, writeSerialPacket);
+                    
+                    const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [20, 0x00]);
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
+                }
+            } else {
+                // KuKirin / Generic locked commands
+                if (!state.demoMode && state.connected) {
+                    const encoder = new TextEncoder();
+                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_LIMIT_20\nSPEED_LOCK\nLIMIT_20\n"));
+                }
+            }
+            updateUI();
+        } else {
+            // Unlock to maximum limit
+            state.speedLimitUnlocked = true;
+            state.speedLimit = brandLimits.unlocked.race;
+            logToTerminal(`[SYS] Szybkie odblokowanie: Zdjęto limit prędkości dla ${brand.toUpperCase()}: ustawiono ${brandLimits.unlocked.race} km/h.`, 'info');
+            
+            if (brand === 'xiaomi' || brand === 'ninebot') {
+                state.serialNumber = state.serialNumber.slice(0, 4) + 'S' + state.serialNumber.slice(5); // set to US 'S'
+                if (!state.demoMode && state.connected) {
+                    const encoder = new TextEncoder();
+                    const serialBytes = encoder.encode(state.serialNumber);
+                    const writeSerialPacket = buildXiaomiPacket(0x20, 0x03, 0x10, Array.from(serialBytes));
+                    const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, writeSerialPacket);
+                    
+                    const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [55, 0x00]); // 55 = unlimited
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
+                }
+            } else {
+                // KuKirin / Generic unlocked commands
+                if (!state.demoMode && state.connected) {
+                    const encoder = new TextEncoder();
+                    const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode("SPEED_UNLIMITED\nSPEED_UNLIMIT\nSPEED_UNLOCK\nSPEED_LIMIT_OFF\nUNLIMIT\n"));
+                }
+            }
+            updateUI();
         }
-        updateUI();
-    } else {
-        // Unlock to maximum limit
-        state.speedLimitUnlocked = true;
-        state.speedLimit = brandLimits.unlocked.race;
-        logToTerminal(`[SYS] Szybkie odblokowanie: Zdjęto limit prędkości dla ${state.scooterBrand.toUpperCase()}: ustawiono ${brandLimits.unlocked.race} km/h.`, 'info');
-        
-        if (state.scooterBrand === 'xiaomi' || state.scooterBrand === 'ninebot') {
-            state.serialNumber = state.serialNumber.slice(0, 4) + 'S' + state.serialNumber.slice(5); // set to US 'S'
-        }
-        updateUI();
+    } catch (e) {
+        logToTerminal(`[SYS] Błąd podczas szybkiego odblokowania: ${e.message}`, 'err');
     }
 }
 
@@ -1178,41 +1258,47 @@ async function setRideMode(mode) {
     const brand = state.scooterBrand;
     const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
     
-    if (brand === 'xiaomi' || brand === 'ninebot') {
-        // Mode register: typically 0x6F or 0xA6. Let's write to 0x6F
-        // Eco = 0x00, Sport = 0x01, Race = 0x02
-        let val = 0x00;
-        if (mode === 'sport') val = 0x01;
-        if (mode === 'race') val = 0x02;
-        
-        const packet = buildXiaomiPacket(0x20, 0x03, 0x6F, [val, 0x00]);
-        
-        logToTerminal(`[TX] Wysyłanie pakietu zmiany trybu...`, 'tx');
-        logToTerminal(`[TX] HEX: ${toHexString(packet)}`, 'tx');
-        
-        if (!state.demoMode) {
-            const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
-            await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
+    try {
+        if (brand === 'xiaomi' || brand === 'ninebot') {
+            let val = 0x00;
+            if (mode === 'sport') val = 0x01;
+            if (mode === 'race') val = 0x02;
+            
+            const packet = buildXiaomiPacket(0x20, 0x03, 0x6F, [val, 0x00]);
+            
+            logToTerminal(`[TX] Wysyłanie pakietu zmiany trybu...`, 'tx');
+            logToTerminal(`[TX] HEX: ${toHexString(packet)}`, 'tx');
+            
+            if (!state.demoMode) {
+                const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                await BLE.write(state.device, protocol.serviceUuid, writeUuid, packet);
+            } else {
+                setTimeout(() => {
+                    logToTerminal(`[RX] Zapisano tryb. Otrzymano potwierdzenie (ACK)`, 'rx');
+                    const ackPacket = new Uint8Array([0x55, 0xAA, 0x02, 0x20, 0x00, 0x6F, 0x7E, 0xFF]);
+                    logToTerminal(`[RX] HEX: ${toHexString(ackPacket)}`, 'rx');
+                }, 100);
+            }
         } else {
-            // Simulated response
-            setTimeout(() => {
-                logToTerminal(`[RX] Zapisano tryb. Otrzymano potwierdzenie (ACK)`, 'rx');
-                const ackPacket = new Uint8Array([0x55, 0xAA, 0x02, 0x20, 0x00, 0x6F, 0x7E, 0xFF]);
-                logToTerminal(`[RX] HEX: ${toHexString(ackPacket)}`, 'rx');
-            }, 100);
+            // Generic ASCII
+            let cmd = "MODE_ECO\nMODE_1\n";
+            if (mode === 'sport') cmd = "MODE_SPORT\nMODE_2\n";
+            if (mode === 'race') cmd = "MODE_RACE\nMODE_3\n";
+            
+            const encoder = new TextEncoder();
+            logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim().replace('\n', ' / ')}`, 'tx');
+            if (!state.demoMode) {
+                const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+                const cmdLines = cmd.split('\n');
+                for (const line of cmdLines) {
+                    if (line) {
+                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(line + "\n"));
+                    }
+                }
+            }
         }
-    } else {
-        // Generic ASCII
-        let cmd = "MODE_ECO\n";
-        if (mode === 'sport') cmd = "MODE_SPORT\n";
-        if (mode === 'race') cmd = "MODE_RACE\n";
-        
-        const encoder = new TextEncoder();
-        logToTerminal(`[TX] Wysyłanie polecenia ASCII: ${cmd.trim()}`, 'tx');
-        if (!state.demoMode) {
-            const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
-            await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmd));
-        }
+    } catch (err) {
+        logToTerminal(`[SYS] Błąd podczas zmiany trybu: ${err.message}`, 'err');
     }
     
     // Auto-adjust simulated maximum limits based on mode
@@ -1220,7 +1306,6 @@ async function setRideMode(mode) {
         const currentLimits = state.speedLimitUnlocked ? BRAND_LIMITS[state.scooterBrand].unlocked : BRAND_LIMITS[state.scooterBrand].locked;
         let maxLimit = currentLimits[mode];
         
-        // If current speed exceeds the limit of the newly selected mode, pull it down
         if (state.speed > maxLimit) {
             state.speed = maxLimit;
             elements.simSpeedSlider.value = maxLimit;
@@ -1244,10 +1329,6 @@ function handleSerialSelectChange(e) {
 
 // --- Check Serial and update Unlocked state ---
 function checkSerialAndUnlockState() {
-    // Check fourth character of serial (index 4)
-    // E - EU (20kmh limit)
-    // S - US (30kmh limit)
-    // G / X - Global (25-32kmh limit)
     const fourthChar = state.serialNumber.charAt(4);
     if (fourthChar === 'S' || fourthChar === 'G' || fourthChar === 'P' || fourthChar === 'X') {
         state.speedLimitUnlocked = true;
@@ -1268,108 +1349,161 @@ async function applyTuningParameters() {
     showTuningStatus('Przygotowywanie procesu wgrywania parametrów...', 'flashing');
     logToTerminal('[TUNING] Rozpoczęcie wgrywania parametrów...', 'info');
     
-    // 1. Get requested speed limit
     const speedLimitVal = elements.tuningLimitSelect.value;
-    
-    // 2. Get requested serial number based on dropdown selection
     const serialOption = elements.tuningSerialSelect.value;
     let targetSerial = state.serialNumber;
     
-    if (serialOption === 'us') {
-        // Change index 4 of serial to 'S'
-        targetSerial = targetSerial.slice(0, 4) + 'S' + targetSerial.slice(5);
-    } else if (serialOption === 'global') {
-        // Change index 4 of serial to 'G'
-        targetSerial = targetSerial.slice(0, 4) + 'G' + targetSerial.slice(5);
-    } else if (serialOption === 'custom') {
-        const customVal = elements.customSerialInput.value.trim().toUpperCase();
-        if (customVal.length !== 14) {
-            showTuningStatus('Błąd: Serial Number musi składać się z 14 znaków!', 'error');
-            logToTerminal('[TUNING] Błąd: Błędna długość podanego numeru seryjnego.', 'err');
-            return;
+    const brand = state.scooterBrand;
+    const protocol = BLE_PROTOCOLS[brand] || BLE_PROTOCOLS.generic;
+    
+    if (brand === 'xiaomi' || brand === 'ninebot') {
+        if (serialOption === 'us') {
+            targetSerial = targetSerial.slice(0, 4) + 'S' + targetSerial.slice(5);
+        } else if (serialOption === 'global') {
+            targetSerial = targetSerial.slice(0, 4) + 'G' + targetSerial.slice(5);
+        } else if (serialOption === 'custom') {
+            const customVal = elements.customSerialInput.value.trim().toUpperCase();
+            if (customVal.length !== 14) {
+                showTuningStatus('Błąd: Serial Number musi składać się z 14 znaków!', 'error');
+                logToTerminal('[TUNING] Błąd: Błędna długość podanego numeru seryjnego.', 'err');
+                return;
+            }
+            targetSerial = customVal;
         }
-        targetSerial = customVal;
     }
     
-    // Flashing steps simulation
     setTimeout(async () => {
-        logToTerminal(`[TUNING] Odczyt rejestrów konfiguracyjnych kontrolera...`, 'info');
-        logToTerminal(`[TX] Zapytywanie o rejestr 0x10 (Serial Number)...`, 'tx');
-        
-        const readSerialPacket = buildXiaomiPacket(0x20, 0x01, 0x10, [0x0E]); // Read 14 bytes starting from 0x10
-        logToTerminal(`[TX] HEX: ${toHexString(readSerialPacket)}`, 'tx');
-        
-        setTimeout(async () => {
-            logToTerminal(`[RX] Obecny Serial Number potwierdzony: ${state.serialNumber}`, 'rx');
-            logToTerminal(`[TUNING] Generowanie nowego numeru seryjnego: ${targetSerial}`, 'info');
-            
-            // Generate ASCII bytes array from targetSerial
-            const encoder = new TextEncoder();
-            const serialBytes = encoder.encode(targetSerial);
-            
-            // Build write serial packet (Register 0x10)
-            const writeSerialPacket = buildXiaomiPacket(0x20, 0x03, 0x10, Array.from(serialBytes));
-            logToTerminal(`[TUNING] Wgrywanie nowej sygnatury do rejestru 0x10...`, 'info');
-            logToTerminal(`[TX] HEX: ${toHexString(writeSerialPacket)}`, 'tx');
-            
-            if (!state.demoMode) {
-                try {
-                    const protocol = BLE_PROTOCOLS[state.scooterBrand] || BLE_PROTOCOLS.generic;
-                    const writeUuid = (state.scooterBrand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
-                    await BLE.write(state.device, protocol.serviceUuid, writeUuid, writeSerialPacket);
-                } catch (err) {
-                    showTuningStatus('Błąd zapisu Bluetooth!', 'error');
-                    logToTerminal(`[ERR] Błąd zapisu Serial: ${err.message}`, 'err');
-                    return;
-                }
-            }
-            
-            setTimeout(async () => {
-                logToTerminal(`[RX] Sterownik zaakceptował konfigurację. Zapisano pomyślnie. ACK otrzymano.`, 'rx');
+        try {
+            if (brand === 'xiaomi' || brand === 'ninebot') {
+                logToTerminal(`[TUNING] Odczyt rejestrów konfiguracyjnych kontrolera...`, 'info');
+                logToTerminal(`[TX] Zapytywanie o rejestr 0x10 (Serial Number)...`, 'tx');
                 
-                // Now configure speed limit parameter (Register 0x7B / 0x7C or write regional profile settings)
-                logToTerminal(`[TUNING] Konfiguracja maksymalnego limitu prędkości silnika...`, 'info');
+                const readSerialPacket = buildXiaomiPacket(0x20, 0x01, 0x10, [0x0E]);
+                logToTerminal(`[TX] HEX: ${toHexString(readSerialPacket)}`, 'tx');
                 
-                let limitHex = 20; // Default 20
-                if (speedLimitVal === '25') limitHex = 25;
-                if (speedLimitVal === '30') limitHex = 30;
-                if (speedLimitVal === '35') limitHex = 35;
-                if (speedLimitVal === 'unlimited') limitHex = 55; // 55 km/h limit (maximum possible by controller)
-                
-                const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [limitHex, 0x00]);
-                logToTerminal(`[TX] Wgrywanie limitu prędkości (${speedLimitVal} km/h) do rejestru 0x7B...`, 'tx');
-                logToTerminal(`[TX] HEX: ${toHexString(speedLimitPacket)}`, 'tx');
-                
-                if (!state.demoMode) {
-                    try {
-                        const protocol = BLE_PROTOCOLS[state.scooterBrand] || BLE_PROTOCOLS.generic;
-                        const writeUuid = (state.scooterBrand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
-                        await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
-                    } catch (err) {
-                        showTuningStatus('Błąd zapisu parametru prędkości!', 'error');
-                        logToTerminal(`[ERR] Błąd zapisu limitu: ${err.message}`, 'err');
+                setTimeout(async () => {
+                    logToTerminal(`[RX] Obecny Serial Number potwierdzony: ${state.serialNumber}`, 'rx');
+                    logToTerminal(`[TUNING] Generowanie nowego numeru seryjnego: ${targetSerial}`, 'info');
+                    
+                    const encoder = new TextEncoder();
+                    const serialBytes = encoder.encode(targetSerial);
+                    const writeSerialPacket = buildXiaomiPacket(0x20, 0x03, 0x10, Array.from(serialBytes));
+                    logToTerminal(`[TUNING] Wgrywanie nowej sygnatury do rejestru 0x10...`, 'info');
+                    logToTerminal(`[TX] HEX: ${toHexString(writeSerialPacket)}`, 'tx');
+                    
+                    let writeOk = true;
+                    if (!state.demoMode) {
+                        const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                        writeOk = await BLE.write(state.device, protocol.serviceUuid, writeUuid, writeSerialPacket);
+                    }
+                    
+                    if (!writeOk) {
+                        showTuningStatus('Błąd zapisu Serial Number!', 'error');
+                        logToTerminal('[ERR] Błąd zapisu Serial Number przez Bluetooth.', 'err');
                         return;
                     }
+                    
+                    setTimeout(async () => {
+                        logToTerminal(`[RX] Sterownik zaakceptował konfigurację. Zapisano pomyślnie. ACK otrzymano.`, 'rx');
+                        logToTerminal(`[TUNING] Konfiguracja maksymalnego limitu prędkości silnika...`, 'info');
+                        
+                        let limitHex = 20;
+                        if (speedLimitVal === '25') limitHex = 25;
+                        if (speedLimitVal === '30') limitHex = 30;
+                        if (speedLimitVal === '35') limitHex = 35;
+                        if (speedLimitVal === 'unlimited') limitHex = 55;
+                        
+                        const speedLimitPacket = buildXiaomiPacket(0x20, 0x03, 0x7B, [limitHex, 0x00]);
+                        logToTerminal(`[TX] Wgrywanie limitu prędkości (${speedLimitVal} km/h) do rejestru 0x7B...`, 'tx');
+                        logToTerminal(`[TX] HEX: ${toHexString(speedLimitPacket)}`, 'tx');
+                        
+                        let limitOk = true;
+                        if (!state.demoMode) {
+                            const writeUuid = (brand === 'ninebot') ? protocol.writeUuid : protocol.characteristicUuid;
+                            limitOk = await BLE.write(state.device, protocol.serviceUuid, writeUuid, speedLimitPacket);
+                        }
+                        
+                        if (!limitOk) {
+                            showTuningStatus('Błąd zapisu parametru prędkości!', 'error');
+                            logToTerminal('[ERR] Błąd zapisu limitu prędkości przez Bluetooth.', 'err');
+                            return;
+                        }
+                        
+                        setTimeout(() => {
+                            logToTerminal(`[RX] Parametr limitu zapisany. ACK otrzymano.`, 'rx');
+                            state.serialNumber = targetSerial;
+                            state.speedLimit = limitHex === 55 ? 45 : limitHex;
+                            state.speedLimitUnlocked = limitHex > 20;
+                            
+                            showTuningStatus('Sukces! Parametry sterownika zostały zapisane pomyślnie.', 'success');
+                            logToTerminal('[TUNING] Ukończono proces tuningu sterownika! Zrestartuj hulajnogę w celu zatwierdzenia zmian.', 'info');
+                            updateUI();
+                        }, 800);
+                        
+                    }, 800);
+                    
+                }, 800);
+            } else {
+                // KuKirin / Ausom / Generic ASCII controllers
+                logToTerminal(`[TUNING] Konfiguracja limitu prędkości dla ${brand.toUpperCase()}...`, 'info');
+                
+                const encoder = new TextEncoder();
+                let limitCmd = "";
+                let speedValText = speedLimitVal;
+                
+                if (speedLimitVal === '20') {
+                    limitCmd = "SPEED_LIMIT_20\nSPEED_LOCK\nLIMIT_20\n";
+                } else if (speedLimitVal === '25') {
+                    limitCmd = "SPEED_LIMIT_25\nLIMIT_25\n";
+                } else if (speedLimitVal === '30') {
+                    limitCmd = "SPEED_LIMIT_30\nLIMIT_30\n";
+                } else if (speedLimitVal === '35') {
+                    limitCmd = "SPEED_LIMIT_35\nLIMIT_35\nSPEED_UNLOCK\nSPEED_UNLIMIT\n";
+                } else if (speedLimitVal === 'unlimited') {
+                    limitCmd = "SPEED_UNLIMITED\nSPEED_UNLIMIT\nSPEED_UNLOCK\nSPEED_LIMIT_OFF\nUNLIMIT\n";
+                    speedValText = "Bez limitu";
                 }
                 
-                setTimeout(() => {
-                    logToTerminal(`[RX] Parametr limitu zapisany. ACK otrzymano.`, 'rx');
-                    
-                    // Finalize tuning
-                    state.serialNumber = targetSerial;
-                    state.speedLimit = limitHex === 55 ? 45 : limitHex;
-                    state.speedLimitUnlocked = limitHex > 20;
-                    
-                    showTuningStatus('Sukces! Parametry sterownika zostały zapisane pomyślnie.', 'success');
-                    logToTerminal('[TUNING] Ukończono proces tuningu sterownika! Zrestartuj hulajnogę w celu zatwierdzenia zmian.', 'info');
-                    
-                    updateUI();
-                }, 800);
+                logToTerminal(`[TX] Wysyłanie poleceń odblokowujących ASCII dla ${brand.toUpperCase()}:`, 'tx');
+                const cmdLines = limitCmd.trim().split('\n');
                 
-            }, 800);
-            
-        }, 800);
-        
+                setTimeout(async () => {
+                    let allOk = true;
+                    for (const cmdLine of cmdLines) {
+                        if (cmdLine) {
+                            logToTerminal(`[TX] Send: ${cmdLine}`, 'tx');
+                            if (!state.demoMode) {
+                                const writeUuid = protocol.characteristicUuid || protocol.writeUuid;
+                                const ok = await BLE.write(state.device, protocol.serviceUuid, writeUuid, encoder.encode(cmdLine + "\n"));
+                                if (!ok) allOk = false;
+                            }
+                        }
+                    }
+                    
+                    setTimeout(() => {
+                        state.speedLimitUnlocked = (speedLimitVal !== '20');
+                        if (speedLimitVal === 'unlimited') {
+                            const brandLimits = BRAND_LIMITS[brand] || BRAND_LIMITS.generic;
+                            state.speedLimit = brandLimits.unlocked.race;
+                        } else {
+                            state.speedLimit = parseInt(speedLimitVal, 10);
+                        }
+                        
+                        if (allOk) {
+                            showTuningStatus(`Sukces! Zapisano limit prędkości: ${speedValText} km/h`, 'success');
+                            logToTerminal(`[TUNING] Ukończono konfigurację limitu dla ${brand.toUpperCase()}.`, 'info');
+                        } else {
+                            showTuningStatus('Częściowy błąd zapisu limitu!', 'error');
+                            logToTerminal('[ERR] Niektóre polecenia Bluetooth nie zostały wysłane poprawnie.', 'warn');
+                        }
+                        updateUI();
+                    }, 800);
+                }, 800);
+            }
+        } catch (flashErr) {
+            showTuningStatus('Wyjątek podczas wgrywania parametrów!', 'error');
+            logToTerminal(`[ERR] Błąd krytyczny tuningu: ${flashErr.message}`, 'err');
+        }
     }, 1000);
 }
 
