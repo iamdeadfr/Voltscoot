@@ -6,7 +6,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="theme-color" content="#0a0b10">
-    <title>VoltScoot Pro - Universal Scooter Tuner</title>
+    <title>KuKirin Manager - Kontrola i Tuning</title>
     <!-- PWA Settings -->
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="icon-192.png">
@@ -34,7 +34,7 @@
         <!-- App Header -->
         <header class="app-header">
             <div class="brand-logo">
-                <span class="logo-accent">VOLT</span>SCOOT <span class="logo-badge">PRO</span>
+                <span class="logo-accent">KUKIRIN</span> MANAGER <span class="logo-badge">PRO</span>
             </div>
             <div class="header-status">
                 <!-- Battery Indicator -->
@@ -67,15 +67,15 @@
                     </div>
                 </div>
                 <div class="device-selector-wrapper">
-                    <label for="scooter-brand">Wybierz markę hulajnogi:</label>
+                    <label for="scooter-brand">Wybierz model KuKirin:</label>
                     <select id="scooter-brand" class="custom-select">
-                        <option value="xiaomi">Xiaomi (M365, Pro, Essential, 1S, 3)</option>
-                        <option value="ninebot">Segway Ninebot (Max G30, E-Series, F-Series)</option>
-                        <option value="kukirin_g2">KuKirin G2 (Maks 25/45 km/h)</option>
+                        <option value="kukirin_g2">KuKirin G2 (Maks 25/35 km/h)</option>
+                        <option value="kukirin_g2_pro">KuKirin G2 Pro (Maks 25/45 km/h)</option>
+                        <option value="kukirin_g2_master">KuKirin G2 Master (Maks 25/60 km/h)</option>
                         <option value="kukirin_g3">KuKirin G3 (Maks 25/50 km/h)</option>
+                        <option value="kukirin_g3_pro">KuKirin G3 Pro (Maks 25/65 km/h)</option>
                         <option value="kukirin_g4">KuKirin G4 (Maks 25/70 km/h)</option>
-                        <option value="ausom">Ausom (Gallop, Leopard, etc.)</option>
-                        <option value="generic">Inna / Standardowy UART BLE</option>
+                        <option value="kukirin_g4_max">KuKirin G4 Max (Maks 25/75 km/h)</option>
                     </select>
                 </div>
                 <div class="connection-actions">
@@ -200,52 +200,6 @@
                 </div>
             </section>
 
-            <!-- Advanced Tuning & Speed Limit Removal Panel -->
-            <section class="card tuning-card">
-                <div class="card-header">
-                    <h3>Panel Tuningowy (Xiaomi & Ninebot)</h3>
-                    <span class="badge warning-badge">Dla zaawansowanych</span>
-                </div>
-                <p class="tuning-description">Poniższe opcje pozwalają na zmianę regionu sterownika lub wysłanie dedykowanych pakietów odblokowujących prędkość maksymalną hulajnogi powyżej standardowych 20 km/h.</p>
-                
-                <div class="tuning-options">
-                    <div class="tuning-row">
-                        <label for="tuning-limit-select">Wybierz nowy limit prędkości:</label>
-                        <select id="tuning-limit-select" class="custom-select">
-                            <option value="20">20 km/h (Standard UE)</option>
-                            <option value="25">25 km/h (Standard Globalny)</option>
-                            <option value="30">30 km/h (Standard US)</option>
-                            <option value="35">35 km/h (Tryb Custom/Odblokowany)</option>
-                            <option value="unlimited">Bez limitu (Maks. możliwości silnika)</option>
-                        </select>
-                    </div>
-
-                    <div class="tuning-row">
-                        <label for="tuning-serial-select">Zmień region przez zmianę Serial Number:</label>
-                        <select id="tuning-serial-select" class="custom-select">
-                            <option value="keep">Zachowaj obecny</option>
-                            <option value="us">Stany Zjednoczone (US - 30 km/h)</option>
-                            <option value="global">Globalny (DE/Global - 25-32 km/h)</option>
-                            <option value="custom">Niestandardowy (Wpisz własny serial)</option>
-                        </select>
-                    </div>
-
-                    <div id="custom-serial-input-wrapper" class="tuning-row hidden">
-                        <label for="custom-serial-input">Wpisz Serial Number:</label>
-                        <input type="text" id="custom-serial-input" class="custom-input" placeholder="np. N4GSD1111C1234" maxlength="14">
-                    </div>
-
-                    <button class="btn btn-danger btn-full-width" id="btn-apply-tuning">
-                        <svg class="btn-icon" viewBox="0 0 24 24">
-                            <path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
-                        </svg>
-                        Zapisz i Odblokuj Prędkość
-                    </button>
-                    
-                    <div class="tuning-status-log" id="tuning-status-message">Ready to flash parameters.</div>
-                </div>
-            </section>
-
             <!-- Simulator Control Panel (Only visible in Demo Mode) -->
             <section class="card simulator-card" id="simulator-controls-panel">
                 <div class="card-header">
@@ -306,7 +260,7 @@
                     </div>
                     <div class="telemetry-item">
                         <span class="telemetry-label">Model Kontrolera (ESC)</span>
-                        <span class="telemetry-value" id="tel-controller">Xiaomi DRV 1.5.4</span>
+                        <span class="telemetry-value" id="tel-controller">KuKirin UART Controller</span>
                     </div>
                     <div class="telemetry-item full-width">
                         <span class="telemetry-label">Serial Number hulajnogi</span>

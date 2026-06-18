@@ -1,6 +1,6 @@
 {
-  "appId": "com.voltscoot.pro",
-  "appName": "VoltScoot Pro",
+  "appId": "com.kukirin.manager",
+  "appName": "KuKirin Manager",
   "webDir": "www",
   "server": {
     "androidScheme": "https"

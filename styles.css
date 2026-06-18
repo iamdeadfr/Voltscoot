@@ -1,4 +1,4 @@
-/* --- VOLTSCOOT PRO DESIGN SYSTEM --- */
+/* --- KUKIRIN MANAGER DESIGN SYSTEM --- */
 
 :root {
     --bg-primary: #07090e;
@@ -1276,3 +1276,82 @@ input:checked + .slider:before {
     background: rgba(255, 255, 255, 0.1);
     border-radius: 2px;
 }
+
+/* --- KUKIRIN TUNING CUSTOM STYLES --- */
+.tuning-row-flex {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.03);
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border-glass);
+    margin-bottom: 12px;
+}
+
+.toggle-description {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.toggle-title {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #fff;
+}
+
+.toggle-subtitle {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+}
+
+.p-settings-container {
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border-glass);
+    border-radius: 14px;
+    padding: 12px;
+    margin-bottom: 12px;
+}
+
+.p-settings-title {
+    display: block;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--accent-orange);
+    margin-bottom: 8px;
+    text-align: center;
+}
+
+.p-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+}
+
+.p-setting-item {
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: 8px;
+    padding: 8px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+}
+
+.p-label {
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+}
+
+.p-value {
+    font-size: 0.85rem;
+    font-weight: 700;
+    font-family: var(--font-display);
+    color: #fff;
+}
+

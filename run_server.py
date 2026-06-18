@@ -30,7 +30,7 @@ def main():
     local_ip = get_local_ip()
     
     print("=" * 60)
-    print("      VOLTSCOOT PRO - SERWER DEWELOPERSKI")
+    print("      KUKIRIN MANAGER - SERWER DEWELOPERSKI")
     print("=" * 60)
     print(f"Uruchamianie serwera na porcie: {PORT}")
     print(f"-> Lokalny komputer:  http://localhost:{PORT}")

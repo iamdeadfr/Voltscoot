@@ -1,4 +1,4 @@
-package com.voltscoot.pro;
+package com.kukirin.manager;
 
 import com.getcapacitor.BridgeActivity;
 

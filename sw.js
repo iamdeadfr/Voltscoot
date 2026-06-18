@@ -1,4 +1,4 @@
-const CACHE_NAME = 'voltscoot-cache-v1';
+const CACHE_NAME = 'kukirin-manager-cache-v1';
 const ASSETS = [
   '/',
   '/index.html',

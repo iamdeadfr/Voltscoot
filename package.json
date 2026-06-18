@@ -1,11 +1,11 @@
 {
-  "name": "voltscoot-pro",
+  "name": "kukirin-manager",
   "version": "1.0.0",
-  "description": "Universal Electric Scooter BLE Tuner and Dashboard",
+  "description": "Dedicated KuKirin Scooter Manager and Tuning Dashboard",
   "main": "index.html",
   "scripts": {
     "build": "echo 'Building web assets...'",
-    "cap:init": "npx cap init \"VoltScoot Pro\" com.voltscoot.pro --web-dir=www",
+    "cap:init": "npx cap init \"KuKirin Manager\" com.kukirin.manager --web-dir=www",
     "cap:android": "npx cap add android && npx cap sync",
     "cap:ios": "npx cap add ios && npx cap sync",
     "cap:open:android": "npx cap open android",

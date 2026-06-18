@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>VoltScoot Pro</string>
+        <string>KuKirin Manager</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -46,7 +46,7 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Aplikacja wymaga dostępu do Bluetooth, aby łączyć się z hulajnogami Kukirin, Xiaomi i Segway Ninebot i zarządzać ich parametrami.</string>
+	<string>Aplikacja wymaga dostępu do Bluetooth, aby łączyć się z hulajnogami KuKirin i zarządzać ich parametrami.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Aplikacja wymaga dostępu do Bluetooth, aby komunikować się z kontrolerem hulajnogi.</string>
 </dict>
